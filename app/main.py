@@ -1,0 +1,326 @@
+import hashlib
+import os
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Iterator
+
+from flask import (
+    Flask,
+    Response,
+    abort,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from werkzeug.datastructures import FileStorage
+from werkzeug.exceptions import RequestEntityTooLarge
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+UPLOAD_ROOT = BASE_DIR / "uploads"
+DB_PATH = BASE_DIR / "guestbook.db"
+MAX_SECONDS = int(os.getenv("MAX_RECORDING_SECONDS", "45"))
+MAX_FILE_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "80"))
+MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
+RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "15"))
+RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "300"))
+MESSAGE_PROMPT = os.getenv("MESSAGE_PROMPT", "Leave your best wishes for the couple!")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-me-now")
+SESSION_SECRET = os.getenv("SESSION_SECRET", secrets.token_hex(32))
+
+app = Flask(__name__, static_folder="static", template_folder="templates")
+app.config["SECRET_KEY"] = SESSION_SECRET
+app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_BYTES
+
+rate_limit_cache: dict[str, list[float]] = {}
+
+
+@contextmanager
+def db_conn() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    with db_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS recordings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guest_name TEXT,
+                original_filename TEXT NOT NULL,
+                stored_filename TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                duration_seconds REAL NOT NULL,
+                user_agent TEXT,
+                ip_address TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+def get_client_ip() -> str:
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.remote_addr or "unknown"
+
+
+def enforce_rate_limit() -> None:
+    ip = get_client_ip()
+    now = time.time()
+    timestamps = rate_limit_cache.get(ip, [])
+    cutoff = now - RATE_LIMIT_WINDOW_SECONDS
+    filtered = [ts for ts in timestamps if ts > cutoff]
+    if len(filtered) >= RATE_LIMIT_REQUESTS:
+        abort(429, description="Too many requests. Please try again later.")
+    filtered.append(now)
+    rate_limit_cache[ip] = filtered
+
+
+def ensure_admin() -> None:
+    if not session.get("is_admin"):
+        abort(403, description="Admin login required")
+
+
+def get_csrf_token() -> str:
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(24)
+        session["csrf_token"] = token
+    return token
+
+
+def verify_csrf(csrf_token: str) -> None:
+    if not csrf_token or csrf_token != session.get("csrf_token"):
+        abort(403, description="Invalid CSRF token")
+
+
+def sniff_file_type(content: bytes) -> str | None:
+    if len(content) < 12:
+        return None
+    if content[4:8] == b"ftyp":
+        return "video/mp4"
+    if content.startswith(b"\x1aE\xdf\xa3"):
+        return "video/webm"
+    return None
+
+
+def unique_filename(extension: str, seed: str) -> str:
+    digest = hashlib.sha256(f"{seed}-{time.time_ns()}-{secrets.token_hex(8)}".encode()).hexdigest()
+    return f"msg_{digest[:24]}{extension}"
+
+
+def parse_duration(raw_value: str | None) -> float:
+    try:
+        duration = float(raw_value or "")
+    except ValueError:
+        abort(400, description="Invalid duration format")
+    if duration <= 0 or duration > MAX_SECONDS:
+        abort(400, description="Invalid video duration")
+    return duration
+
+
+def read_video_upload(file_obj: FileStorage) -> tuple[bytes, str]:
+    raw = file_obj.read()
+    size = len(raw)
+    if size <= 0 or size > MAX_FILE_SIZE_BYTES:
+        abort(400, description=f"File must be between 1 byte and {MAX_FILE_SIZE_MB}MB")
+    detected_type = sniff_file_type(raw)
+    if detected_type not in {"video/mp4", "video/webm"}:
+        abort(400, description="Unsupported file type. Use MP4 or WebM.")
+    return raw, detected_type
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def file_too_large(_error: RequestEntityTooLarge):
+    return jsonify({"detail": f"File is too large. Max size is {MAX_FILE_SIZE_MB}MB."}), 413
+
+
+@app.get("/")
+def index() -> str:
+    return render_template(
+        "index.html",
+        max_seconds=MAX_SECONDS,
+        message_prompt=MESSAGE_PROMPT,
+        max_size_mb=MAX_FILE_SIZE_MB,
+    )
+
+
+@app.post("/upload")
+def upload():
+    enforce_rate_limit()
+    duration_seconds = parse_duration(request.form.get("duration_seconds"))
+
+    video = request.files.get("video")
+    if not video:
+        abort(400, description="Missing video file")
+
+    raw, detected_type = read_video_upload(video)
+    ext = ".mp4" if detected_type == "video/mp4" else ".webm"
+    current_day = datetime.now(UTC).strftime("%Y-%m-%d")
+    save_dir = UPLOAD_ROOT / current_day
+    save_dir.mkdir(parents=True, exist_ok=True)
+
+    guest_name = (request.form.get("guest_name") or "").strip()
+    safe_name = unique_filename(ext, guest_name or "guest")
+    target_path = save_dir / safe_name
+    target_path.write_bytes(raw)
+
+    user_agent = request.headers.get("User-Agent", "")[:500]
+    ip_address = get_client_ip()
+    created_at = datetime.now(UTC).isoformat()
+
+    with db_conn() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO recordings (
+                guest_name, original_filename, stored_filename, relative_path,
+                mime_type, file_size, duration_seconds, user_agent, ip_address, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                guest_name[:120] if guest_name else None,
+                Path(video.filename or "recording").name,
+                safe_name,
+                str(Path(current_day) / safe_name),
+                detected_type,
+                len(raw),
+                duration_seconds,
+                user_agent,
+                ip_address,
+                created_at,
+            ),
+        )
+        recording_id = cursor.lastrowid
+
+    return jsonify({"ok": True, "recording_id": recording_id})
+
+
+@app.get("/admin")
+def admin_page():
+    if not session.get("is_admin"):
+        return render_template("login.html", error=None)
+
+    with db_conn() as conn:
+        recordings = conn.execute("SELECT * FROM recordings ORDER BY id DESC").fetchall()
+
+    return render_template("admin.html", recordings=recordings, csrf_token=get_csrf_token())
+
+
+@app.post("/admin/login")
+def admin_login():
+    enforce_rate_limit()
+    password = request.form.get("password", "")
+    if secrets.compare_digest(password, ADMIN_PASSWORD):
+        session["is_admin"] = True
+        get_csrf_token()
+        return redirect(url_for("admin_page"), code=303)
+    return render_template("login.html", error="Invalid password"), 401
+
+
+@app.post("/admin/logout")
+def admin_logout():
+    verify_csrf(request.form.get("csrf_token", ""))
+    session.clear()
+    return redirect(url_for("admin_page"), code=303)
+
+
+@app.get("/video/<int:recording_id>")
+def get_video(recording_id: int):
+    ensure_admin()
+    with db_conn() as conn:
+        row = conn.execute("SELECT relative_path, stored_filename FROM recordings WHERE id = ?", (recording_id,)).fetchone()
+    if not row:
+        abort(404, description="Recording not found")
+
+    file_path = UPLOAD_ROOT / row["relative_path"]
+    if not file_path.exists():
+        abort(404, description="File missing")
+
+    return send_file(file_path, as_attachment=False, download_name=row["stored_filename"])
+
+
+@app.post("/delete/<int:recording_id>")
+def delete_video(recording_id: int):
+    ensure_admin()
+    verify_csrf(request.form.get("csrf_token", ""))
+
+    with db_conn() as conn:
+        row = conn.execute("SELECT relative_path FROM recordings WHERE id = ?", (recording_id,)).fetchone()
+        if not row:
+            abort(404, description="Recording not found")
+        conn.execute("DELETE FROM recordings WHERE id = ?", (recording_id,))
+
+    file_path = UPLOAD_ROOT / row["relative_path"]
+    if file_path.exists():
+        file_path.unlink(missing_ok=True)
+
+    return redirect(url_for("admin_page"), code=303)
+
+
+@app.get("/export.csv")
+def export_csv() -> Response:
+    ensure_admin()
+
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, guest_name, original_filename, stored_filename, relative_path,
+                   mime_type, file_size, duration_seconds, user_agent, ip_address, created_at
+            FROM recordings
+            ORDER BY id DESC
+            """
+        ).fetchall()
+
+    headers = [
+        "id",
+        "guest_name",
+        "original_filename",
+        "stored_filename",
+        "relative_path",
+        "mime_type",
+        "file_size",
+        "duration_seconds",
+        "user_agent",
+        "ip_address",
+        "created_at",
+    ]
+
+    def iter_rows() -> Iterator[str]:
+        yield ",".join(headers) + "\n"
+        for row in rows:
+            values = [row[h] if row[h] is not None else "" for h in headers]
+            output = []
+            for value in values:
+                text = str(value).replace('"', '""')
+                output.append(f'"{text}"')
+            yield ",".join(output) + "\n"
+
+    return Response(
+        iter_rows(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=recordings_export.csv"},
+    )
+
+
+init_db()
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=8000)

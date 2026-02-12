@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin - Video Guest Book</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <h1>Recorded Messages</h1>
+
+    <div class="admin-actions">
+      <a href="/export.csv">Export CSV</a>
+      <form method="post" action="/admin/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit">Logout</button>
+      </form>
+    </div>
+
+    {% if recordings|length == 0 %}
+      <p>No recordings yet.</p>
+    {% else %}
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Timestamp</th>
+            <th>Duration</th>
+            <th>Size</th>
+            <th>User Agent</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in recordings %}
+          <tr>
+            <td>{{ r.id }}</td>
+            <td>{{ r.guest_name or '-' }}</td>
+            <td>{{ r.created_at }}</td>
+            <td>{{ '%.1f'|format(r.duration_seconds) }}s</td>
+            <td>{{ (r.file_size / (1024*1024))|round(2) }} MB</td>
+            <td class="ua">{{ r.user_agent }}</td>
+            <td>
+              <a href="/video/{{ r.id }}" target="_blank">Play / Download</a>
+              <form method="post" action="/delete/{{ r.id }}" onsubmit="return confirm('Delete recording #{{ r.id }}?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="danger">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </main>
+</body>
+</html>

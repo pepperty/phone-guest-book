@@ -1,0 +1,17 @@
+services:
+  guestbook:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      ADMIN_PASSWORD: "change-this-password"
+      SESSION_SECRET: "change-this-session-secret"
+      MAX_RECORDING_SECONDS: "45"
+      MAX_UPLOAD_SIZE_MB: "80"
+      RATE_LIMIT_REQUESTS: "15"
+      RATE_LIMIT_WINDOW_SECONDS: "300"
+      MESSAGE_PROMPT: "Leave your best wishes for the couple!"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./guestbook.db:/app/guestbook.db
+    restart: unless-stopped
