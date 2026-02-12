@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video Guest Book</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <h1>Video Guest Book</h1>
+    <p class="prompt">{{ message_prompt }}</p>
+
+    <label for="guest-name">Guest name (optional)</label>
+    <input id="guest-name" type="text" maxlength="120" placeholder="Your name" />
+
+    <video id="preview" playsinline muted></video>
+
+    <section class="controls">
+      <div id="timer">{{ max_seconds }}s remaining</div>
+      <button id="start-btn" class="primary">Record</button>
+      <button id="stop-btn" disabled>Stop</button>
+      <button id="rerecord-btn" disabled>Re-record</button>
+      <button id="submit-btn" disabled>Submit</button>
+    </section>
+
+    <progress id="upload-progress" max="100" value="0" hidden></progress>
+    <p id="status" aria-live="polite"></p>
+
+    <p class="notes">
+      Max recording length: {{ max_seconds }} seconds. Max upload size: {{ max_size_mb }}MB.
+      On iOS/Safari, MP4 recording support varies by version; the app falls back to WebM where supported.
+    </p>
+  </main>
+
+  <script>
+    window.APP_CONFIG = {
+      maxSeconds: {{ max_seconds }},
+      maxSizeMB: {{ max_size_mb }},
+    };
+  </script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
