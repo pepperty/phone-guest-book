@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Optional
 
 from flask import (
     Flask,
@@ -112,7 +112,7 @@ def verify_csrf(csrf_token: str) -> None:
         abort(403, description="Invalid CSRF token")
 
 
-def sniff_file_type(content: bytes) -> str | None:
+def sniff_file_type(content: bytes) -> Optional[str]:
     if len(content) < 12:
         return None
     if content[4:8] == b"ftyp":
@@ -127,7 +127,7 @@ def unique_filename(extension: str, seed: str) -> str:
     return f"msg_{digest[:24]}{extension}"
 
 
-def parse_duration(raw_value: str | None) -> float:
+def parse_duration(raw_value: Optional[str]) -> float:
     try:
         duration = float(raw_value or "")
     except ValueError:
