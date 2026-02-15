@@ -41,6 +41,11 @@ PI_AUDIO_DEVICE = os.getenv("PI_AUDIO_DEVICE", "default")
 LIBCAMERA_PREVIEW_WIDTH = os.getenv("LIBCAMERA_PREVIEW_WIDTH", "1280")
 LIBCAMERA_PREVIEW_HEIGHT = os.getenv("LIBCAMERA_PREVIEW_HEIGHT", "720")
 LIBCAMERA_PREVIEW_FRAMERATE = os.getenv("LIBCAMERA_PREVIEW_FRAMERATE", "30")
+HOST_VIDEO_CODEC_PREFERENCES = [
+    os.getenv("HOST_VIDEO_CODEC", "libx264"),
+    "h264_v4l2m2m",
+    "mpeg4",
+]
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["SECRET_KEY"] = SESSION_SECRET
@@ -196,6 +201,45 @@ def detect_host_media_devices() -> dict[str, object]:
         "microphone_detected": selected_audio_device is not None or len(audio_devices) > 0,
         "selected_audio_device": selected_audio_device,
     }
+
+
+def iter_host_video_codecs() -> list[str]:
+    unique: list[str] = []
+    for codec in HOST_VIDEO_CODEC_PREFERENCES:
+        normalized = (codec or "").strip()
+        if normalized and normalized not in unique:
+            unique.append(normalized)
+    return unique
+
+
+def build_recording_command(
+    input_args: list[str],
+    output_path: Path,
+    video_codec: str,
+    audio_device: Optional[str],
+) -> list[str]:
+    ffmpeg_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *input_args]
+    if audio_device:
+        ffmpeg_cmd.extend(["-f", "alsa", "-i", audio_device])
+    else:
+        ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
+
+    ffmpeg_cmd.extend(
+        [
+            "-t",
+            str(MAX_SECONDS),
+            "-c:v",
+            video_codec,
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(output_path),
+        ]
+    )
+    return ffmpeg_cmd
 
 
 @contextmanager
@@ -620,52 +664,26 @@ def host_record_start():
         stop_strategy = "ffmpeg_stdin"
 
         if selected_video_device:
-            ffmpeg_cmd = [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "v4l2",
-                "-i",
-                selected_video_device,
-            ]
-            if selected_audio_device:
-                ffmpeg_cmd.extend(["-f", "alsa", "-i", selected_audio_device])
-            else:
-                ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
+            input_args = ["-f", "v4l2", "-i", selected_video_device]
+            for preferred_codec in iter_host_video_codecs():
+                ffmpeg_cmd = build_recording_command(input_args, temp_path, preferred_codec, selected_audio_device)
 
-            ffmpeg_cmd.extend(
-                [
-                    "-t",
-                    str(MAX_SECONDS),
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:a",
-                    "aac",
-                    str(temp_path),
-                ]
-            )
+                try:
+                    process = subprocess.Popen(
+                        ffmpeg_cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                except FileNotFoundError:
+                    abort(500, description="ffmpeg is required on the Raspberry Pi host")
 
-            try:
-                process = subprocess.Popen(
-                    ffmpeg_cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-            except FileNotFoundError:
-                abort(500, description="ffmpeg is required on the Raspberry Pi host")
+                time.sleep(0.35)
+                if process.poll() is None:
+                    break
 
-            time.sleep(0.35)
-            if process.poll() is not None:
-                startup_error = (process.stderr.read() if process.stderr else "") or ""
+                startup_error = ((process.stderr.read() if process.stderr else "") or startup_error).strip()
                 process = None
 
         if process is None and libcamera_usable:
@@ -694,54 +712,28 @@ def host_record_start():
                 aux_process = None
 
             if aux_process and aux_process.stdout:
-                ffmpeg_cmd = [
-                    "ffmpeg",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-f",
-                    "mjpeg",
-                    "-i",
-                    "pipe:0",
-                ]
-                if selected_audio_device:
-                    ffmpeg_cmd.extend(["-f", "alsa", "-i", selected_audio_device])
-                else:
-                    ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
+                input_args = ["-f", "mjpeg", "-i", "pipe:0"]
+                for preferred_codec in iter_host_video_codecs():
+                    ffmpeg_cmd = build_recording_command(input_args, temp_path, preferred_codec, selected_audio_device)
+                    process = subprocess.Popen(
+                        ffmpeg_cmd,
+                        stdin=aux_process.stdout,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    stop_strategy = "terminate"
 
-                ffmpeg_cmd.extend(
-                    [
-                        "-t",
-                        str(MAX_SECONDS),
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "veryfast",
-                        "-pix_fmt",
-                        "yuv420p",
-                        "-c:a",
-                        "aac",
-                        str(temp_path),
-                    ]
-                )
+                    time.sleep(0.45)
+                    if process.poll() is None:
+                        break
 
-                process = subprocess.Popen(
-                    ffmpeg_cmd,
-                    stdin=aux_process.stdout,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                aux_process.stdout.close()
-                stop_strategy = "terminate"
-
-                time.sleep(0.45)
-                if process.poll() is not None:
                     startup_error = ((process.stderr.read() if process.stderr else "") or startup_error).strip()
                     process = None
-                    if aux_process.poll() is None:
-                        aux_process.terminate()
+
+                aux_process.stdout.close()
+                if process is None and aux_process.poll() is None:
+                    aux_process.terminate()
 
         if process is None:
             cleanup_active_recording()
