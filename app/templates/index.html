@@ -3,20 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Guest Book</title>
+  <title>Guest Book</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <main class="container">
-    <h1>Video Guest Book</h1>
-    <p class="prompt">{{ message_prompt }}</p>
-
-    <label for="guest-name">Guest name (optional)</label>
-    <input id="guest-name" type="text" maxlength="120" placeholder="Your name" />
-
     <img id="preview-live" alt="Live Raspberry Pi camera preview" />
     <video id="preview" playsinline muted hidden></video>
     <p id="preview-status" class="preview-status" aria-live="polite"></p>
+
+    <label for="guest-name">Guest name (optional)</label>
+    <input id="guest-name" type="text" maxlength="120" placeholder="Your name" />
 
     <section class="host-media-status">
       <h2>Raspberry Pi host media</h2>
