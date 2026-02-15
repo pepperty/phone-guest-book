@@ -184,7 +184,7 @@ updateButtonsForReady();
 setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
 setPreviewStatus(
   CAMERA_DETECTED
-    ? "Camera detection successful. Live preview appears after recording stops."
+    ? "Camera detection successful. Live preview appears straight away."
     : "Camera not detected on Raspberry Pi host.",
   !CAMERA_DETECTED
 );
