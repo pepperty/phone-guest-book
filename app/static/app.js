@@ -17,6 +17,7 @@ let blob = null;
 let startedAt = null;
 let timerInterval = null;
 let chosenMimeType = "video/webm";
+let selectedDevices = { videoId: null, audioId: null };
 
 function setStatus(text, isError = false) {
   statusLabel.textContent = text;
@@ -40,11 +41,28 @@ function pickMimeType() {
   return "video/webm";
 }
 
+
+async function detectInputDevices() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const videoInputs = devices.filter((device) => device.kind === "videoinput");
+  const audioInputs = devices.filter((device) => device.kind === "audioinput");
+
+  selectedDevices = {
+    videoId: videoInputs[0]?.deviceId ?? null,
+    audioId: audioInputs[0]?.deviceId ?? null,
+  };
+
+  const cameraLabel = videoInputs[0]?.label || "camera unavailable";
+  const micLabel = audioInputs[0]?.label || "microphone unavailable";
+  setStatus(`Ready to record. Camera: ${cameraLabel}. Microphone: ${micLabel}.`);
+}
+
 async function initStream() {
   if (!stream) {
+    await detectInputDevices();
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user" },
-      audio: true,
+      video: selectedDevices.videoId ? { deviceId: { exact: selectedDevices.videoId } } : { facingMode: "environment" },
+      audio: selectedDevices.audioId ? { deviceId: { exact: selectedDevices.audioId } } : true,
     });
   }
   preview.srcObject = stream;
@@ -134,7 +152,7 @@ async function resetRecorder() {
   rerecordBtn.disabled = true;
   submitBtn.disabled = true;
   timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
-  setStatus("Ready to record.");
+  setStatus("Ready to record. Tap Record to initialize camera and microphone.");
 }
 
 function uploadRecording() {
@@ -190,4 +208,4 @@ stopBtn.addEventListener("click", stopRecording);
 rerecordBtn.addEventListener("click", resetRecorder);
 submitBtn.addEventListener("click", uploadRecording);
 
-setStatus("Ready to record.");
+setStatus("Ready to record. Tap Record to initialize camera and microphone.");

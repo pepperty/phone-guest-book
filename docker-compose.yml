@@ -11,6 +11,12 @@ services:
       RATE_LIMIT_REQUESTS: "15"
       RATE_LIMIT_WINDOW_SECONDS: "300"
       MESSAGE_PROMPT: "Leave your best wishes for the couple!"
+    devices:
+      - "/dev/video0:/dev/video0"
+      - "/dev/snd:/dev/snd"
+    group_add:
+      - "video"
+      - "audio"
     volumes:
       - ./uploads:/app/uploads
       - ./guestbook.db:/app/guestbook.db

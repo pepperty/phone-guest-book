@@ -7,6 +7,7 @@ A production-focused **Flask** web app for a wedding/event “phone video guest 
 - Recording page (`/`) with:
   - Optional guest name
   - Big **Record**, **Stop**, **Re-record**, **Submit** buttons
+  - Raspberry Pi host camera/microphone detection status
   - Remaining-time countdown (configurable max duration)
   - Preview before upload
   - Upload progress indicator
@@ -176,7 +177,21 @@ docker compose up --build -d
 
 App listens on `0.0.0.0:8000` in the container.
 
+The included `docker-compose.yml` maps Raspberry Pi camera and audio devices into the container:
+- `/dev/video0` for camera
+- `/dev/snd` for microphone/audio
+
+If your Pi camera appears as a different device node, adjust the `devices` section accordingly.
+
 ---
+
+
+## Raspberry Pi camera/microphone detection
+
+On the guest page, the app now shows whether host media devices were detected (`/dev/video*` and `/dev/snd/*`).
+When recording starts, the browser attempts to select the first available video and audio input devices.
+
+> Note: browser permissions still apply. If camera/mic access is denied in Chromium/Safari, recording cannot start.
 
 ## Nginx reverse proxy + TLS (important for phone camera/mic)
 
