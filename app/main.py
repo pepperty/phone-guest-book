@@ -380,7 +380,7 @@ def cleanup_active_recording() -> None:
     active_host_recording.clear()
 
 
-def wait_for_file_ready(path: Path, timeout_seconds: float = 2.0) -> bool:
+def wait_for_file_ready(path: Path, timeout_seconds: float = 6.0) -> bool:
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
         try:
@@ -546,13 +546,28 @@ def stop_active_process() -> tuple[float, Optional[str], int]:
                     process.wait(timeout=3)
                 stderr_output = process.stderr.read() if process.stderr else None
         else:
-            process.terminate()
+            # For libcamera pipelines, stop the producer first so ffmpeg can
+            # flush and finalize the MP4 container cleanly.
+            if isinstance(aux_process, subprocess.Popen) and aux_process.poll() is None:
+                aux_process.terminate()
+                try:
+                    aux_process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    aux_process.kill()
+                    aux_process.wait(timeout=2)
+
             try:
-                process.wait(timeout=4)
+                process.wait(timeout=6)
             except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=3)
-            stderr_output = process.stderr.read() if process.stderr else None
+                process.terminate()
+                try:
+                    process.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+
+            if process.stderr:
+                stderr_output = process.stderr.read()
     elif process.stderr:
         stderr_output = process.stderr.read()
 
