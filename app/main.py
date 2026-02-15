@@ -2,6 +2,8 @@ import hashlib
 import os
 import secrets
 import sqlite3
+import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -34,12 +36,16 @@ RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "300"))
 MESSAGE_PROMPT = os.getenv("MESSAGE_PROMPT", "Leave your best wishes for the couple!")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-me-now")
 SESSION_SECRET = os.getenv("SESSION_SECRET", secrets.token_hex(32))
+PI_VIDEO_DEVICE = os.getenv("PI_VIDEO_DEVICE", "/dev/video0")
+PI_AUDIO_DEVICE = os.getenv("PI_AUDIO_DEVICE", "default")
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["SECRET_KEY"] = SESSION_SECRET
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_BYTES
 
 rate_limit_cache: dict[str, list[float]] = {}
+active_host_recording: dict[str, object] = {}
+recording_lock = threading.Lock()
 
 
 def detect_host_media_devices() -> dict[str, object]:
@@ -159,6 +165,36 @@ def read_video_upload(file_obj: FileStorage) -> tuple[bytes, str]:
     return raw, detected_type
 
 
+def cleanup_active_recording() -> None:
+    temp_path = active_host_recording.get("temp_path")
+    if isinstance(temp_path, str):
+        Path(temp_path).unlink(missing_ok=True)
+    active_host_recording.clear()
+
+
+def stop_active_process() -> float:
+    process = active_host_recording.get("process")
+    started_at = active_host_recording.get("started_at")
+    if not isinstance(process, subprocess.Popen):
+        abort(400, description="No active host recording")
+
+    duration_seconds = max(0.1, min(MAX_SECONDS, time.time() - float(started_at or time.time())))
+
+    if process.poll() is None:
+        try:
+            process.communicate(input="q\n", timeout=6)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+
+    active_host_recording["duration_seconds"] = duration_seconds
+    return duration_seconds
+
+
 @app.errorhandler(RequestEntityTooLarge)
 def file_too_large(_error: RequestEntityTooLarge):
     return jsonify({"detail": f"File is too large. Max size is {MAX_FILE_SIZE_MB}MB."}), 413
@@ -224,6 +260,186 @@ def upload():
         recording_id = cursor.lastrowid
 
     return jsonify({"ok": True, "recording_id": recording_id})
+
+
+@app.post("/host-record/start")
+def host_record_start():
+    enforce_rate_limit()
+    host_media = detect_host_media_devices()
+    if not host_media["camera_detected"]:
+        abort(400, description="Raspberry Pi camera not detected")
+    if not host_media["microphone_detected"]:
+        abort(400, description="Raspberry Pi microphone not detected")
+
+    with recording_lock:
+        existing = active_host_recording.get("process")
+        if isinstance(existing, subprocess.Popen) and existing.poll() is None:
+            abort(409, description="A recording is already in progress")
+        cleanup_active_recording()
+
+        temp_dir = UPLOAD_ROOT / ".tmp"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_name = unique_filename(".mp4", "host-recording")
+        temp_path = temp_dir / temp_name
+
+        ffmpeg_cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "v4l2",
+            "-i",
+            PI_VIDEO_DEVICE,
+            "-f",
+            "alsa",
+            "-i",
+            PI_AUDIO_DEVICE,
+            "-t",
+            str(MAX_SECONDS),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(temp_path),
+        ]
+
+        try:
+            process = subprocess.Popen(
+                ffmpeg_cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except FileNotFoundError:
+            abort(500, description="ffmpeg is required on the Raspberry Pi host")
+
+        active_host_recording["process"] = process
+        active_host_recording["temp_path"] = str(temp_path)
+        active_host_recording["started_at"] = time.time()
+        active_host_recording["owner_ip"] = get_client_ip()
+
+    return jsonify({"ok": True})
+
+
+@app.post("/host-record/stop")
+def host_record_stop():
+    enforce_rate_limit()
+
+    with recording_lock:
+        duration_seconds = stop_active_process()
+        temp_path = active_host_recording.get("temp_path")
+        if not isinstance(temp_path, str) or not Path(temp_path).exists():
+            cleanup_active_recording()
+            abort(500, description="Recording file was not created")
+
+    return jsonify(
+        {
+            "ok": True,
+            "duration_seconds": duration_seconds,
+            "preview_url": f"/host-record/preview?ts={int(time.time())}",
+        }
+    )
+
+
+@app.get("/host-record/preview")
+def host_record_preview():
+    temp_path = active_host_recording.get("temp_path")
+    if not isinstance(temp_path, str):
+        abort(404, description="No preview available")
+
+    preview_file = Path(temp_path)
+    if not preview_file.exists():
+        abort(404, description="Preview file missing")
+
+    return send_file(preview_file, as_attachment=False, download_name=preview_file.name, mimetype="video/mp4")
+
+
+@app.post("/host-record/submit")
+def host_record_submit():
+    enforce_rate_limit()
+    guest_name = (request.form.get("guest_name") or "").strip()
+
+    with recording_lock:
+        process = active_host_recording.get("process")
+        if isinstance(process, subprocess.Popen) and process.poll() is None:
+            abort(400, description="Stop recording before submitting")
+
+        temp_path = active_host_recording.get("temp_path")
+        if not isinstance(temp_path, str):
+            abort(400, description="No host recording to submit")
+
+        source_path = Path(temp_path)
+        if not source_path.exists():
+            cleanup_active_recording()
+            abort(400, description="Recording file is missing")
+
+        raw = source_path.read_bytes()
+        if len(raw) > MAX_FILE_SIZE_BYTES:
+            cleanup_active_recording()
+            abort(400, description=f"Recording exceeds max size of {MAX_FILE_SIZE_MB}MB")
+
+        detected_type = sniff_file_type(raw)
+        if detected_type != "video/mp4":
+            cleanup_active_recording()
+            abort(500, description="Recorded file format is invalid")
+
+        current_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        save_dir = UPLOAD_ROOT / current_day
+        save_dir.mkdir(parents=True, exist_ok=True)
+
+        safe_name = unique_filename(".mp4", guest_name or "guest")
+        target_path = save_dir / safe_name
+        target_path.write_bytes(raw)
+
+        user_agent = request.headers.get("User-Agent", "")[:500]
+        ip_address = get_client_ip()
+        created_at = datetime.now(timezone.utc).isoformat()
+        duration_seconds = float(active_host_recording.get("duration_seconds") or MAX_SECONDS)
+
+        with db_conn() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO recordings (
+                    guest_name, original_filename, stored_filename, relative_path,
+                    mime_type, file_size, duration_seconds, user_agent, ip_address, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    guest_name[:120] if guest_name else None,
+                    source_path.name,
+                    safe_name,
+                    str(Path(current_day) / safe_name),
+                    detected_type,
+                    len(raw),
+                    duration_seconds,
+                    user_agent,
+                    ip_address,
+                    created_at,
+                ),
+            )
+            recording_id = cursor.lastrowid
+
+        cleanup_active_recording()
+
+    return jsonify({"ok": True, "recording_id": recording_id})
+
+
+@app.post("/host-record/reset")
+def host_record_reset():
+    enforce_rate_limit()
+    with recording_lock:
+        process = active_host_recording.get("process")
+        if isinstance(process, subprocess.Popen) and process.poll() is None:
+            stop_active_process()
+        cleanup_active_recording()
+    return jsonify({"ok": True})
 
 
 @app.get("/admin")
