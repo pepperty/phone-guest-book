@@ -124,18 +124,17 @@ async function stopRecording(autoSubmit = false) {
     hasStoppedRecording = true;
 
     stopLivePreview();
-    preview.hidden = false;
+    preview.hidden = true;
     preview.srcObject = null;
-    preview.src = payload.preview_url;
-    preview.muted = false;
-    preview.controls = true;
-    preview.play().catch(() => {});
+    preview.removeAttribute("src");
+    preview.load();
 
-    startBtn.disabled = true;
-    rerecordBtn.disabled = false;
-    submitBtn.disabled = false;
+    startBtn.disabled = false;
+    rerecordBtn.disabled = true;
+    submitBtn.disabled = true;
     timerLabel.textContent = "0s";
-    setPreviewStatus("Camera detection successful. Showing latest captured preview.");
+    setStatus(`Saved recording #${payload.recording_id} to Raspberry Pi.`);
+    setPreviewStatus("Recording complete and saved with a timestamped filename.");
 
     if (autoSubmit) {
       await submitRecording(true);
@@ -174,6 +173,10 @@ async function resetRecorder() {
 }
 
 async function submitRecording(autoSubmit = false) {
+  if (autoSubmit) {
+    return;
+  }
+
   if (!hasStoppedRecording) {
     setStatus("Stop recording before submitting.", true);
     return;

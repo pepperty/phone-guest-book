@@ -61,6 +61,22 @@ def iter_video_candidates() -> list[str]:
     return unique_candidates
 
 
+def iter_audio_candidates() -> list[str]:
+    ordered = [
+        PI_AUDIO_DEVICE,
+        "default",
+        "plughw:1,0",
+        "hw:1,0",
+        "plughw:0,0",
+        "hw:0,0",
+    ]
+    unique_candidates: list[str] = []
+    for device in ordered:
+        if device not in unique_candidates:
+            unique_candidates.append(device)
+    return unique_candidates
+
+
 def can_stream_video_device(device: str) -> bool:
     probe_cmd = [
         "ffmpeg",
@@ -93,6 +109,42 @@ def can_stream_video_device(device: str) -> bool:
 def resolve_video_device() -> Optional[str]:
     for device in iter_video_candidates():
         if can_stream_video_device(device):
+            return device
+    return None
+
+
+def can_stream_audio_device(device: str) -> bool:
+    probe_cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "alsa",
+        "-i",
+        device,
+        "-t",
+        "0.5",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        probe = subprocess.run(
+            probe_cmd,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
+def resolve_audio_device() -> Optional[str]:
+    for device in iter_audio_candidates():
+        if can_stream_audio_device(device):
             return device
     return None
 
@@ -133,6 +185,7 @@ def detect_host_media_devices() -> dict[str, object]:
     selected_video_device = resolve_video_device() if video_devices else None
     libcamera_usable = can_stream_libcamera()
     camera_backend = "v4l2" if selected_video_device else ("libcamera" if libcamera_usable else None)
+    selected_audio_device = resolve_audio_device()
     return {
         "video_devices": video_devices,
         "audio_devices": audio_devices,
@@ -140,7 +193,8 @@ def detect_host_media_devices() -> dict[str, object]:
         "camera_usable": selected_video_device is not None or libcamera_usable,
         "selected_video_device": selected_video_device,
         "camera_backend": camera_backend,
-        "microphone_detected": len(audio_devices) > 0,
+        "microphone_detected": selected_audio_device is not None or len(audio_devices) > 0,
+        "selected_audio_device": selected_audio_device,
     }
 
 
@@ -227,6 +281,11 @@ def sniff_file_type(content: bytes) -> Optional[str]:
 def unique_filename(extension: str, seed: str) -> str:
     digest = hashlib.sha256(f"{seed}-{time.time_ns()}-{secrets.token_hex(8)}".encode()).hexdigest()
     return f"msg_{digest[:24]}{extension}"
+
+
+def timestamp_filename(prefix: str, extension: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return f"{prefix}_{stamp}{extension}"
 
 
 def parse_duration(raw_value: Optional[str]) -> float:
@@ -499,16 +558,23 @@ def host_record_start():
     host_media = detect_host_media_devices()
     if not host_media["camera_detected"]:
         abort(400, description="Raspberry Pi camera not detected")
-    if not host_media["microphone_detected"]:
-        abort(400, description="Raspberry Pi microphone not detected")
-
     selected_video_device = resolve_video_device()
+    selected_audio_device = resolve_audio_device()
     if not selected_video_device:
         abort(
             400,
             description=(
                 "No usable Raspberry Pi camera device found. "
                 f"Set PI_VIDEO_DEVICE to one of: {', '.join(iter_video_candidates())}"
+            ),
+        )
+
+    if not selected_audio_device:
+        abort(
+            400,
+            description=(
+                "No usable Raspberry Pi microphone device found. "
+                f"Set PI_AUDIO_DEVICE to one of: {', '.join(iter_audio_candidates())}"
             ),
         )
 
@@ -536,7 +602,7 @@ def host_record_start():
             "-f",
             "alsa",
             "-i",
-            PI_AUDIO_DEVICE,
+            selected_audio_device,
             "-t",
             str(MAX_SECONDS),
             "-c:v",
@@ -566,6 +632,7 @@ def host_record_start():
         active_host_recording["started_at"] = time.time()
         active_host_recording["owner_ip"] = get_client_ip()
         active_host_recording["video_device"] = selected_video_device
+        active_host_recording["audio_device"] = selected_audio_device
 
     return jsonify({"ok": True})
 
@@ -587,13 +654,48 @@ def host_record_stop():
             ffmpeg_error = (stderr_output or "").strip() or f"ffmpeg exited with status {return_code}"
             abort(500, description=f"Recording failed: {ffmpeg_error[:220]}")
 
-    return jsonify(
-        {
-            "ok": True,
-            "duration_seconds": duration_seconds,
-            "preview_url": f"/host-record/preview?ts={int(time.time())}",
-        }
-    )
+        raw = preview_file.read_bytes()
+        detected_type = sniff_file_type(raw)
+        if detected_type != "video/mp4":
+            cleanup_active_recording()
+            abort(500, description="Recorded file format is invalid")
+
+        current_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        save_dir = UPLOAD_ROOT / current_day
+        save_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = timestamp_filename("host_recording", ".mp4")
+        target_path = save_dir / safe_name
+        target_path.write_bytes(raw)
+
+        user_agent = request.headers.get("User-Agent", "")[:500]
+        ip_address = get_client_ip()
+        created_at = datetime.now(timezone.utc).isoformat()
+        with db_conn() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO recordings (
+                    guest_name, original_filename, stored_filename, relative_path,
+                    mime_type, file_size, duration_seconds, user_agent, ip_address, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    None,
+                    preview_file.name,
+                    safe_name,
+                    str(Path(current_day) / safe_name),
+                    detected_type,
+                    len(raw),
+                    duration_seconds,
+                    user_agent,
+                    ip_address,
+                    created_at,
+                ),
+            )
+            recording_id = cursor.lastrowid
+
+        cleanup_active_recording()
+
+    return jsonify({"ok": True, "duration_seconds": duration_seconds, "recording_id": recording_id})
 
 
 
