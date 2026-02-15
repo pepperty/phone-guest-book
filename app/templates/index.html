@@ -25,6 +25,9 @@
         <strong>{{ "detected" if host_media.camera_detected else "not detected" }}</strong>
         {% if host_media.camera_detected %}
         ({{ "usable" if host_media.camera_usable else "not streamable" }})
+        {% if host_media.camera_backend %}
+        via <strong>{{ host_media.camera_backend }}</strong>
+        {% endif %}
         {% endif %}
         · Microphone:
         <strong>{{ "detected" if host_media.microphone_detected else "not detected" }}</strong>
