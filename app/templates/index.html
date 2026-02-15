@@ -14,7 +14,8 @@
     <label for="guest-name">Guest name (optional)</label>
     <input id="guest-name" type="text" maxlength="120" placeholder="Your name" />
 
-    <video id="preview" playsinline muted></video>
+    <img id="preview-live" alt="Live Raspberry Pi camera preview" />
+    <video id="preview" playsinline muted hidden></video>
     <p id="preview-status" class="preview-status" aria-live="polite"></p>
 
     <section class="host-media-status">
