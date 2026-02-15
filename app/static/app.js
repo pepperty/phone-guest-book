@@ -5,10 +5,12 @@ const rerecordBtn = document.getElementById("rerecord-btn");
 const preview = document.getElementById("preview");
 const timerLabel = document.getElementById("timer");
 const statusLabel = document.getElementById("status");
+const previewStatusLabel = document.getElementById("preview-status");
 const progressBar = document.getElementById("upload-progress");
 const guestNameInput = document.getElementById("guest-name");
 
 const MAX_SECONDS = window.APP_CONFIG.maxSeconds;
+const CAMERA_DETECTED = window.APP_CONFIG.cameraDetected;
 
 let startedAt = null;
 let timerInterval = null;
@@ -17,6 +19,11 @@ let hasStoppedRecording = false;
 function setStatus(text, isError = false) {
   statusLabel.textContent = text;
   statusLabel.classList.toggle("error", isError);
+}
+
+function setPreviewStatus(text, isError = false) {
+  previewStatusLabel.textContent = text;
+  previewStatusLabel.classList.toggle("error", isError);
 }
 
 function updateButtonsForReady() {
@@ -81,9 +88,11 @@ async function startRecording() {
     preview.load();
 
     setStatus("Recording started on Raspberry Pi camera + microphone...");
+    setPreviewStatus("Camera recording in progress...");
     startTimer();
   } catch (err) {
     setStatus(`Could not start host recording: ${err.message}`, true);
+    setPreviewStatus("Camera detection failed. Check Raspberry Pi camera connection.", true);
   }
 }
 
@@ -109,6 +118,7 @@ async function stopRecording() {
     submitBtn.disabled = false;
     timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
     setStatus("Review your Raspberry Pi recording, then submit.");
+    setPreviewStatus("Camera detection successful. Showing latest captured preview.");
   } catch (err) {
     timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
     setStatus(`Could not stop recording: ${err.message}`, true);
@@ -132,6 +142,12 @@ async function resetRecorder() {
   timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
   updateButtonsForReady();
   setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
+  setPreviewStatus(
+    CAMERA_DETECTED
+      ? "Camera detection successful. Ready for a new recording preview."
+      : "Camera not detected on Raspberry Pi host.",
+    !CAMERA_DETECTED
+  );
 }
 
 async function submitRecording() {
@@ -166,3 +182,9 @@ submitBtn.addEventListener("click", submitRecording);
 
 updateButtonsForReady();
 setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
+setPreviewStatus(
+  CAMERA_DETECTED
+    ? "Camera detection successful. Live preview appears after recording stops."
+    : "Camera not detected on Raspberry Pi host.",
+  !CAMERA_DETECTED
+);

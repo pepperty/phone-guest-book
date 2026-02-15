@@ -15,6 +15,7 @@
     <input id="guest-name" type="text" maxlength="120" placeholder="Your name" />
 
     <video id="preview" playsinline muted></video>
+    <p id="preview-status" class="preview-status" aria-live="polite"></p>
 
     <section class="host-media-status">
       <h2>Raspberry Pi host media</h2>
@@ -53,6 +54,7 @@
     window.APP_CONFIG = {
       maxSeconds: {{ max_seconds }},
       maxSizeMB: {{ max_size_mb }},
+      cameraDetected: {{ "true" if host_media.camera_detected else "false" }},
     };
   </script>
   <script src="/static/app.js"></script>
