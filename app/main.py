@@ -48,6 +48,52 @@ active_host_recording: dict[str, object] = {}
 recording_lock = threading.Lock()
 
 
+def iter_video_candidates() -> list[str]:
+    detected = sorted(str(path) for path in Path("/dev").glob("video*"))
+    ordered = [PI_VIDEO_DEVICE, *detected]
+    unique_candidates: list[str] = []
+    for device in ordered:
+        if device not in unique_candidates:
+            unique_candidates.append(device)
+    return unique_candidates
+
+
+def can_stream_video_device(device: str) -> bool:
+    probe_cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "v4l2",
+        "-i",
+        device,
+        "-frames:v",
+        "1",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        probe = subprocess.run(
+            probe_cmd,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
+def resolve_video_device() -> Optional[str]:
+    for device in iter_video_candidates():
+        if can_stream_video_device(device):
+            return device
+    return None
+
+
 def detect_host_media_devices() -> dict[str, object]:
     video_devices = sorted(str(path) for path in Path("/dev").glob("video*"))
     audio_devices = sorted(str(path) for path in Path("/dev/snd").glob("*")) if Path("/dev/snd").exists() else []
@@ -189,7 +235,7 @@ def wait_for_file_ready(path: Path, timeout_seconds: float = 2.0) -> bool:
 
 
 
-def stream_live_camera_preview() -> Iterator[bytes]:
+def stream_live_camera_preview(video_device: str) -> Iterator[bytes]:
     ffmpeg_cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -198,7 +244,7 @@ def stream_live_camera_preview() -> Iterator[bytes]:
         "-f",
         "v4l2",
         "-i",
-        PI_VIDEO_DEVICE,
+        video_device,
         "-vf",
         "scale=960:-1",
         "-r",
@@ -336,6 +382,16 @@ def host_record_start():
     if not host_media["microphone_detected"]:
         abort(400, description="Raspberry Pi microphone not detected")
 
+    selected_video_device = resolve_video_device()
+    if not selected_video_device:
+        abort(
+            400,
+            description=(
+                "No usable Raspberry Pi camera device found. "
+                f"Set PI_VIDEO_DEVICE to one of: {', '.join(iter_video_candidates())}"
+            ),
+        )
+
     with recording_lock:
         existing = active_host_recording.get("process")
         if isinstance(existing, subprocess.Popen) and existing.poll() is None:
@@ -356,7 +412,7 @@ def host_record_start():
             "-f",
             "v4l2",
             "-i",
-            PI_VIDEO_DEVICE,
+            selected_video_device,
             "-f",
             "alsa",
             "-i",
@@ -389,6 +445,7 @@ def host_record_start():
         active_host_recording["temp_path"] = str(temp_path)
         active_host_recording["started_at"] = time.time()
         active_host_recording["owner_ip"] = get_client_ip()
+        active_host_recording["video_device"] = selected_video_device
 
     return jsonify({"ok": True})
 
@@ -427,8 +484,18 @@ def host_record_live():
     if not host_media["camera_detected"]:
         abort(404, description="Raspberry Pi camera not detected")
 
+    selected_video_device = resolve_video_device()
+    if not selected_video_device:
+        abort(
+            404,
+            description=(
+                "No usable Raspberry Pi camera stream available. "
+                f"Set PI_VIDEO_DEVICE to one of: {', '.join(iter_video_candidates())}"
+            ),
+        )
+
     return Response(
-        stream_live_camera_preview(),
+        stream_live_camera_preview(selected_video_device),
         mimetype="multipart/x-mixed-replace; boundary=ffmpeg",
         headers={"Cache-Control": "no-store"},
     )
