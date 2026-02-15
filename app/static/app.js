@@ -12,6 +12,7 @@ const guestNameInput = document.getElementById("guest-name");
 
 const MAX_SECONDS = window.APP_CONFIG.maxSeconds;
 const CAMERA_DETECTED = window.APP_CONFIG.cameraDetected;
+const CAMERA_USABLE = window.APP_CONFIG.cameraUsable;
 
 let startedAt = null;
 let timerInterval = null;
@@ -29,7 +30,7 @@ function setPreviewStatus(text, isError = false) {
 
 
 function startLivePreview() {
-  if (!CAMERA_DETECTED || !previewLive) {
+  if (!CAMERA_USABLE || !previewLive) {
     return;
   }
 
@@ -168,10 +169,10 @@ async function resetRecorder() {
   updateButtonsForReady();
   setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
   setPreviewStatus(
-    CAMERA_DETECTED
+    CAMERA_USABLE
       ? "Camera detection successful. Ready for a new recording preview."
-      : "Camera not detected on Raspberry Pi host.",
-    !CAMERA_DETECTED
+      : "Camera preview unavailable. Start recording to verify camera access.",
+    !CAMERA_USABLE
   );
 }
 
@@ -210,8 +211,8 @@ preview.hidden = true;
 startLivePreview();
 setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
 setPreviewStatus(
-  CAMERA_DETECTED
+  CAMERA_USABLE
     ? "Camera detection successful. Live preview appears straight away."
-    : "Camera not detected on Raspberry Pi host.",
-  !CAMERA_DETECTED
+    : "Camera preview unavailable. Start recording to verify camera access.",
+  !CAMERA_USABLE
 );

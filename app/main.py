@@ -97,10 +97,13 @@ def resolve_video_device() -> Optional[str]:
 def detect_host_media_devices() -> dict[str, object]:
     video_devices = sorted(str(path) for path in Path("/dev").glob("video*"))
     audio_devices = sorted(str(path) for path in Path("/dev/snd").glob("*")) if Path("/dev/snd").exists() else []
+    selected_video_device = resolve_video_device() if video_devices else None
     return {
         "video_devices": video_devices,
         "audio_devices": audio_devices,
         "camera_detected": len(video_devices) > 0,
+        "camera_usable": selected_video_device is not None,
+        "selected_video_device": selected_video_device,
         "microphone_detected": len(audio_devices) > 0,
     }
 

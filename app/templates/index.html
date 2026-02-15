@@ -23,11 +23,17 @@
       <p>
         Camera:
         <strong>{{ "detected" if host_media.camera_detected else "not detected" }}</strong>
+        {% if host_media.camera_detected %}
+        ({{ "usable" if host_media.camera_usable else "not streamable" }})
+        {% endif %}
         · Microphone:
         <strong>{{ "detected" if host_media.microphone_detected else "not detected" }}</strong>
       </p>
       {% if host_media.camera_detected %}
       <p class="notes">Camera devices: {{ host_media.video_devices | join(", ") }}</p>
+      {% if host_media.selected_video_device %}
+      <p class="notes">Using camera device: {{ host_media.selected_video_device }}</p>
+      {% endif %}
       {% endif %}
       {% if host_media.microphone_detected %}
       <p class="notes">Audio devices: {{ host_media.audio_devices | join(", ") }}</p>
@@ -56,6 +62,7 @@
       maxSeconds: {{ max_seconds }},
       maxSizeMB: {{ max_size_mb }},
       cameraDetected: {{ "true" if host_media.camera_detected else "false" }},
+      cameraUsable: {{ "true" if host_media.camera_usable else "false" }},
     };
   </script>
   <script src="/static/app.js"></script>
