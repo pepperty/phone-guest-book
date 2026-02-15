@@ -310,6 +310,24 @@ def read_video_upload(file_obj: FileStorage) -> tuple[bytes, str]:
 
 
 def cleanup_active_recording() -> None:
+    aux_process = active_host_recording.get("aux_process")
+    if isinstance(aux_process, subprocess.Popen) and aux_process.poll() is None:
+        aux_process.terminate()
+        try:
+            aux_process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            aux_process.kill()
+            aux_process.wait(timeout=1)
+
+    process = active_host_recording.get("process")
+    if isinstance(process, subprocess.Popen) and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1)
+
     temp_path = active_host_recording.get("temp_path")
     if isinstance(temp_path, str):
         Path(temp_path).unlink(missing_ok=True)
@@ -460,6 +478,8 @@ def stream_live_camera_preview_libcamera() -> Iterator[bytes]:
 
 def stop_active_process() -> tuple[float, Optional[str], int]:
     process = active_host_recording.get("process")
+    aux_process = active_host_recording.get("aux_process")
+    stop_strategy = str(active_host_recording.get("stop_strategy") or "ffmpeg_stdin")
     started_at = active_host_recording.get("started_at")
     if not isinstance(process, subprocess.Popen):
         abort(400, description="No active host recording")
@@ -468,18 +488,35 @@ def stop_active_process() -> tuple[float, Optional[str], int]:
 
     stderr_output = None
     if process.poll() is None:
-        try:
-            _stdout_output, stderr_output = process.communicate(input="q\n", timeout=6)
-        except subprocess.TimeoutExpired:
+        if stop_strategy == "ffmpeg_stdin":
+            try:
+                _stdout_output, stderr_output = process.communicate(input="q\n", timeout=6)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+                stderr_output = process.stderr.read() if process.stderr else None
+        else:
             process.terminate()
             try:
-                process.wait(timeout=3)
+                process.wait(timeout=4)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
             stderr_output = process.stderr.read() if process.stderr else None
     elif process.stderr:
         stderr_output = process.stderr.read()
+
+    if isinstance(aux_process, subprocess.Popen) and aux_process.poll() is None:
+        aux_process.terminate()
+        try:
+            aux_process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            aux_process.kill()
+            aux_process.wait(timeout=2)
 
     active_host_recording["duration_seconds"] = duration_seconds
     return duration_seconds, stderr_output, int(process.returncode or 0)
@@ -563,16 +600,8 @@ def host_record_start():
     if not selected_video_device and Path(PI_VIDEO_DEVICE).exists():
         selected_video_device = PI_VIDEO_DEVICE
 
-    if not selected_video_device:
-        abort(
-            400,
-            description=(
-                "No usable Raspberry Pi camera device found. "
-                f"Set PI_VIDEO_DEVICE to one of: {', '.join(iter_video_candidates())}"
-            ),
-        )
-
     selected_audio_device = resolve_audio_device()
+    libcamera_usable = bool(host_media.get("camera_backend") == "libcamera" or can_stream_libcamera())
 
     with recording_lock:
         existing = active_host_recording.get("process")
@@ -585,63 +614,152 @@ def host_record_start():
         temp_name = unique_filename(".mp4", "host-recording")
         temp_path = temp_dir / temp_name
 
-        ffmpeg_cmd = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-f",
-            "v4l2",
-            "-i",
-            selected_video_device,
-        ]
-        if selected_audio_device:
-            ffmpeg_cmd.extend(["-f", "alsa", "-i", selected_audio_device])
-        else:
-            ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
+        process = None
+        aux_process = None
+        startup_error = ""
+        stop_strategy = "ffmpeg_stdin"
 
-        ffmpeg_cmd.extend(
-            [
-                "-t",
-                str(MAX_SECONDS),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                str(temp_path),
+        if selected_video_device:
+            ffmpeg_cmd = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "v4l2",
+                "-i",
+                selected_video_device,
             ]
-        )
+            if selected_audio_device:
+                ffmpeg_cmd.extend(["-f", "alsa", "-i", selected_audio_device])
+            else:
+                ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
 
-        try:
-            process = subprocess.Popen(
-                ffmpeg_cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
+            ffmpeg_cmd.extend(
+                [
+                    "-t",
+                    str(MAX_SECONDS),
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    str(temp_path),
+                ]
             )
-        except FileNotFoundError:
-            abort(500, description="ffmpeg is required on the Raspberry Pi host")
 
-        # Fail fast when ffmpeg exits immediately (busy device, bad codec, etc.)
-        time.sleep(0.35)
-        if process.poll() is not None:
-            startup_error = process.stderr.read() if process.stderr else ""
+            try:
+                process = subprocess.Popen(
+                    ffmpeg_cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            except FileNotFoundError:
+                abort(500, description="ffmpeg is required on the Raspberry Pi host")
+
+            time.sleep(0.35)
+            if process.poll() is not None:
+                startup_error = (process.stderr.read() if process.stderr else "") or ""
+                process = None
+
+        if process is None and libcamera_usable:
+            try:
+                aux_process = subprocess.Popen(
+                    [
+                        "libcamera-vid",
+                        "-n",
+                        "-t",
+                        "0",
+                        "--width",
+                        LIBCAMERA_PREVIEW_WIDTH,
+                        "--height",
+                        LIBCAMERA_PREVIEW_HEIGHT,
+                        "--framerate",
+                        LIBCAMERA_PREVIEW_FRAMERATE,
+                        "--codec",
+                        "mjpeg",
+                        "-o",
+                        "-",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            except FileNotFoundError:
+                aux_process = None
+
+            if aux_process and aux_process.stdout:
+                ffmpeg_cmd = [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "mjpeg",
+                    "-i",
+                    "pipe:0",
+                ]
+                if selected_audio_device:
+                    ffmpeg_cmd.extend(["-f", "alsa", "-i", selected_audio_device])
+                else:
+                    ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
+
+                ffmpeg_cmd.extend(
+                    [
+                        "-t",
+                        str(MAX_SECONDS),
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        str(temp_path),
+                    ]
+                )
+
+                process = subprocess.Popen(
+                    ffmpeg_cmd,
+                    stdin=aux_process.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                aux_process.stdout.close()
+                stop_strategy = "terminate"
+
+                time.sleep(0.45)
+                if process.poll() is not None:
+                    startup_error = ((process.stderr.read() if process.stderr else "") or startup_error).strip()
+                    process = None
+                    if aux_process.poll() is None:
+                        aux_process.terminate()
+
+        if process is None:
             cleanup_active_recording()
-            detail = (startup_error or "ffmpeg exited before recording could start").strip()
+            if selected_video_device:
+                detail = startup_error or "v4l2 start failed"
+            else:
+                detail = startup_error or "no usable camera backend"
             abort(500, description=f"Unable to start recording: {detail[:220]}")
 
         active_host_recording["process"] = process
+        if aux_process is not None:
+            active_host_recording["aux_process"] = aux_process
         active_host_recording["temp_path"] = str(temp_path)
         active_host_recording["started_at"] = time.time()
         active_host_recording["owner_ip"] = get_client_ip()
-        active_host_recording["video_device"] = selected_video_device
+        active_host_recording["video_device"] = selected_video_device or "libcamera"
         active_host_recording["audio_device"] = selected_audio_device
+        active_host_recording["stop_strategy"] = stop_strategy
 
     return jsonify({"ok": True})
 
