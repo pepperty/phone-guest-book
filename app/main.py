@@ -172,7 +172,22 @@ def cleanup_active_recording() -> None:
     active_host_recording.clear()
 
 
-def stop_active_process() -> float:
+def wait_for_file_ready(path: Path, timeout_seconds: float = 2.0) -> bool:
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        try:
+            if path.exists() and path.stat().st_size > 0:
+                return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.1)
+    try:
+        return path.exists() and path.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def stop_active_process() -> tuple[float, Optional[str], int]:
     process = active_host_recording.get("process")
     started_at = active_host_recording.get("started_at")
     if not isinstance(process, subprocess.Popen):
@@ -180,9 +195,10 @@ def stop_active_process() -> float:
 
     duration_seconds = max(0.1, min(MAX_SECONDS, time.time() - float(started_at or time.time())))
 
+    stderr_output = None
     if process.poll() is None:
         try:
-            process.communicate(input="q\n", timeout=6)
+            _stdout_output, stderr_output = process.communicate(input="q\n", timeout=6)
         except subprocess.TimeoutExpired:
             process.terminate()
             try:
@@ -190,9 +206,12 @@ def stop_active_process() -> float:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+            stderr_output = process.stderr.read() if process.stderr else None
+    elif process.stderr:
+        stderr_output = process.stderr.read()
 
     active_host_recording["duration_seconds"] = duration_seconds
-    return duration_seconds
+    return duration_seconds, stderr_output, int(process.returncode or 0)
 
 
 @app.errorhandler(RequestEntityTooLarge)
@@ -333,11 +352,17 @@ def host_record_stop():
     enforce_rate_limit()
 
     with recording_lock:
-        duration_seconds = stop_active_process()
+        duration_seconds, stderr_output, return_code = stop_active_process()
         temp_path = active_host_recording.get("temp_path")
-        if not isinstance(temp_path, str) or not Path(temp_path).exists():
+        if not isinstance(temp_path, str):
             cleanup_active_recording()
             abort(500, description="Recording file was not created")
+
+        preview_file = Path(temp_path)
+        if not wait_for_file_ready(preview_file):
+            cleanup_active_recording()
+            ffmpeg_error = (stderr_output or "").strip() or f"ffmpeg exited with status {return_code}"
+            abort(500, description=f"Recording failed: {ffmpeg_error[:220]}")
 
     return jsonify(
         {
