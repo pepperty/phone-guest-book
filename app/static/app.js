@@ -7,7 +7,7 @@ const previewLive = document.getElementById("preview-live");
 const timerLabel = document.getElementById("timer");
 const progressBar = document.getElementById("upload-progress");
 
-const COUNTDOWN_SECONDS = 30;
+const COUNTDOWN_SECONDS = Number(window.APP_CONFIG.maxSeconds || 30);
 const CAMERA_USABLE = window.APP_CONFIG.cameraUsable;
 
 let startedAt = null;
