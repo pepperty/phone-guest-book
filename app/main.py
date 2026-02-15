@@ -4,7 +4,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -174,7 +174,7 @@ def upload():
 
     raw, detected_type = read_video_upload(video)
     ext = ".mp4" if detected_type == "video/mp4" else ".webm"
-    current_day = datetime.now(UTC).strftime("%Y-%m-%d")
+    current_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     save_dir = UPLOAD_ROOT / current_day
     save_dir.mkdir(parents=True, exist_ok=True)
 
@@ -185,7 +185,7 @@ def upload():
 
     user_agent = request.headers.get("User-Agent", "")[:500]
     ip_address = get_client_ip()
-    created_at = datetime.now(UTC).isoformat()
+    created_at = datetime.now(timezone.utc).isoformat()
 
     with db_conn() as conn:
         cursor = conn.execute(
