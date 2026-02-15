@@ -249,6 +249,16 @@ server {
 - Server accepts MP4/WebM by file signature.
 - If MediaRecorder is unsupported on a device/version, recording cannot start.
 
+### Troubleshooting: `Could not start camera/microphone`
+
+If you see an error like `Camera API is not available in this browser`, check the following:
+
+- Use a supported browser: latest **Chrome**, **Safari**, or **Edge**.
+- Avoid in-app browsers (for example Instagram, Facebook, Messenger). Open the link in the phone's real browser.
+- Use **HTTPS** (or `http://localhost` for local testing). Camera APIs are blocked on non-secure origins.
+- Confirm camera + microphone permissions are allowed for the site.
+- On iOS, ensure Screen Time/Content Restrictions are not blocking camera usage.
+
 ---
 
 ## Routes

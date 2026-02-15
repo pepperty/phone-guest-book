@@ -75,8 +75,22 @@ async function ensureMediaStream() {
     return mediaStream;
   }
 
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    throw new Error("Camera API is not available in this browser.");
+  if (!window.isSecureContext) {
+    throw new Error(
+      "Camera requires a secure context (HTTPS). Open this page over HTTPS or use localhost."
+    );
+  }
+
+  if (!navigator.mediaDevices) {
+    throw new Error(
+      "Camera API is unavailable. Try Chrome, Safari, or Edge, and avoid in-app browsers (Facebook/Instagram)."
+    );
+  }
+
+  if (!navigator.mediaDevices.getUserMedia) {
+    throw new Error(
+      "This browser does not expose getUserMedia. Try opening this page in Chrome, Safari, or Edge."
+    );
   }
 
   mediaStream = await navigator.mediaDevices.getUserMedia({
