@@ -5,13 +5,9 @@ const rerecordBtn = document.getElementById("rerecord-btn");
 const preview = document.getElementById("preview");
 const previewLive = document.getElementById("preview-live");
 const timerLabel = document.getElementById("timer");
-const statusLabel = document.getElementById("status");
-const previewStatusLabel = document.getElementById("preview-status");
 const progressBar = document.getElementById("upload-progress");
-const guestNameInput = document.getElementById("guest-name");
 
-const MAX_SECONDS = window.APP_CONFIG.maxSeconds;
-const CAMERA_DETECTED = window.APP_CONFIG.cameraDetected;
+const COUNTDOWN_SECONDS = 30;
 const CAMERA_USABLE = window.APP_CONFIG.cameraUsable;
 
 let startedAt = null;
@@ -19,13 +15,11 @@ let timerInterval = null;
 let hasStoppedRecording = false;
 
 function setStatus(text, isError = false) {
-  statusLabel.textContent = text;
-  statusLabel.classList.toggle("error", isError);
+  console[isError ? "error" : "log"](text);
 }
 
 function setPreviewStatus(text, isError = false) {
-  previewStatusLabel.textContent = text;
-  previewStatusLabel.classList.toggle("error", isError);
+  console[isError ? "error" : "log"](text);
 }
 
 
@@ -58,12 +52,12 @@ function startTimer() {
   startedAt = Date.now();
   timerInterval = setInterval(() => {
     const elapsed = (Date.now() - startedAt) / 1000;
-    const remaining = Math.max(0, MAX_SECONDS - elapsed);
-    timerLabel.textContent = `${remaining.toFixed(1)}s remaining`;
+    const remaining = Math.max(0, COUNTDOWN_SECONDS - elapsed);
+    timerLabel.textContent = `${Math.ceil(remaining)}s`;
     if (remaining <= 0) {
-      stopRecording();
+      stopRecording(true);
     }
-  }, 100);
+  }, 200);
 }
 
 function stopTimer() {
@@ -96,6 +90,7 @@ async function postForm(url, body = null) {
 async function startRecording() {
   try {
     progressBar.hidden = true;
+    progressBar.value = 0;
     await postForm("/host-record/start");
     hasStoppedRecording = false;
 
@@ -109,8 +104,7 @@ async function startRecording() {
     preview.load();
     startLivePreview();
 
-    setStatus("Recording started on Raspberry Pi camera + microphone...");
-    setPreviewStatus("Camera recording in progress...");
+    timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
     startTimer();
   } catch (err) {
     setStatus(`Could not start host recording: ${err.message}`, true);
@@ -118,7 +112,7 @@ async function startRecording() {
   }
 }
 
-async function stopRecording() {
+async function stopRecording(autoSubmit = false) {
   if (!stopBtn.disabled) {
     stopBtn.disabled = true;
   }
@@ -140,11 +134,14 @@ async function stopRecording() {
     startBtn.disabled = true;
     rerecordBtn.disabled = false;
     submitBtn.disabled = false;
-    timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
-    setStatus("Review your Raspberry Pi recording, then submit.");
+    timerLabel.textContent = "0s";
     setPreviewStatus("Camera detection successful. Showing latest captured preview.");
+
+    if (autoSubmit) {
+      await submitRecording(true);
+    }
   } catch (err) {
-    timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
+    timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
     setStatus(`Could not stop recording: ${err.message}`, true);
     updateButtonsForReady();
   }
@@ -165,7 +162,7 @@ async function resetRecorder() {
   preview.load();
   startLivePreview();
 
-  timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
+  timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
   updateButtonsForReady();
   setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
   setPreviewStatus(
@@ -176,14 +173,14 @@ async function resetRecorder() {
   );
 }
 
-async function submitRecording() {
+async function submitRecording(autoSubmit = false) {
   if (!hasStoppedRecording) {
     setStatus("Stop recording before submitting.", true);
     return;
   }
 
   const formData = new FormData();
-  formData.append("guest_name", guestNameInput.value.trim());
+  formData.append("guest_name", "");
 
   progressBar.hidden = false;
   progressBar.value = 35;
@@ -192,8 +189,9 @@ async function submitRecording() {
   try {
     await postForm("/host-record/submit", formData);
     progressBar.value = 100;
-    setStatus("Saved to Raspberry Pi successfully. Thank you!");
+    setStatus(autoSubmit ? "Auto-saved successfully." : "Saved to Raspberry Pi successfully. Thank you!");
     updateButtonsForReady();
+    timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
   } catch (err) {
     progressBar.value = 0;
     submitBtn.disabled = false;
@@ -202,12 +200,13 @@ async function submitRecording() {
 }
 
 startBtn.addEventListener("click", startRecording);
-stopBtn.addEventListener("click", stopRecording);
+stopBtn.addEventListener("click", () => stopRecording(false));
 rerecordBtn.addEventListener("click", resetRecorder);
-submitBtn.addEventListener("click", submitRecording);
+submitBtn.addEventListener("click", () => submitRecording(false));
 
 updateButtonsForReady();
 preview.hidden = true;
+timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
 startLivePreview();
 setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
 setPreviewStatus(

@@ -10,51 +10,16 @@
   <main class="container">
     <img id="preview-live" alt="Live Raspberry Pi camera preview" />
     <video id="preview" playsinline muted hidden></video>
-    <p id="preview-status" class="preview-status" aria-live="polite"></p>
-
-    <label for="guest-name">Guest name (optional)</label>
-    <input id="guest-name" type="text" maxlength="120" placeholder="Your name" />
-
-    <section class="host-media-status">
-      <h2>Raspberry Pi host media</h2>
-      <p>
-        Camera:
-        <strong>{{ "detected" if host_media.camera_detected else "not detected" }}</strong>
-        {% if host_media.camera_detected %}
-        ({{ "usable" if host_media.camera_usable else "not streamable" }})
-        {% if host_media.camera_backend %}
-        via <strong>{{ host_media.camera_backend }}</strong>
-        {% endif %}
-        {% endif %}
-        · Microphone:
-        <strong>{{ "detected" if host_media.microphone_detected else "not detected" }}</strong>
-      </p>
-      {% if host_media.camera_detected %}
-      <p class="notes">Camera devices: {{ host_media.video_devices | join(", ") }}</p>
-      {% if host_media.selected_video_device %}
-      <p class="notes">Using camera device: {{ host_media.selected_video_device }}</p>
-      {% endif %}
-      {% endif %}
-      {% if host_media.microphone_detected %}
-      <p class="notes">Audio devices: {{ host_media.audio_devices | join(", ") }}</p>
-      {% endif %}
-    </section>
 
     <section class="controls">
-      <div id="timer">{{ max_seconds }}s remaining</div>
       <button id="start-btn" class="primary">Record</button>
       <button id="stop-btn" disabled>Stop</button>
       <button id="rerecord-btn" disabled>Re-record</button>
       <button id="submit-btn" disabled>Submit</button>
+      <div id="timer">30s</div>
     </section>
 
     <progress id="upload-progress" max="100" value="0" hidden></progress>
-    <p id="status" aria-live="polite"></p>
-
-    <p class="notes">
-      Max recording length: {{ max_seconds }} seconds. Max saved file size: {{ max_size_mb }}MB.
-      Recording is captured directly from the Raspberry Pi host camera and microphone, then saved on the Pi after Submit.
-    </p>
   </main>
 
   <script>
