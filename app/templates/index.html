@@ -8,8 +8,9 @@
 </head>
 <body>
   <main class="container">
-    <img id="preview-live" alt="Live Raspberry Pi camera preview" />
-    <video id="preview" playsinline muted hidden></video>
+    <video id="preview" playsinline muted></video>
+
+    <input id="guest-name" type="text" maxlength="120" placeholder="Your name (optional)" />
 
     <section class="controls">
       <button id="start-btn" class="primary">Record</button>
@@ -19,15 +20,14 @@
       <div id="timer">30s</div>
     </section>
 
+    <p id="status" class="notes"></p>
     <progress id="upload-progress" max="100" value="0" hidden></progress>
   </main>
 
   <script>
     window.APP_CONFIG = {
       maxSeconds: {{ max_seconds }},
-      maxSizeMB: {{ max_size_mb }},
-      cameraDetected: {{ "true" if host_media.camera_detected else "false" }},
-      cameraUsable: {{ "true" if host_media.camera_usable else "false" }},
+      maxSizeMB: {{ max_size_mb }}
     };
   </script>
   <script src="/static/app.js"></script>

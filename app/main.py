@@ -590,13 +590,11 @@ def file_too_large(_error: RequestEntityTooLarge):
 
 @app.get("/")
 def index() -> str:
-    host_media = detect_host_media_devices()
     return render_template(
         "index.html",
         max_seconds=MAX_SECONDS,
         message_prompt=MESSAGE_PROMPT,
         max_size_mb=MAX_FILE_SIZE_MB,
-        host_media=host_media,
     )
 
 

@@ -3,61 +3,27 @@ const stopBtn = document.getElementById("stop-btn");
 const submitBtn = document.getElementById("submit-btn");
 const rerecordBtn = document.getElementById("rerecord-btn");
 const preview = document.getElementById("preview");
-const previewLive = document.getElementById("preview-live");
 const timerLabel = document.getElementById("timer");
 const progressBar = document.getElementById("upload-progress");
+const guestNameInput = document.getElementById("guest-name");
+const statusLabel = document.getElementById("status");
 
 const COUNTDOWN_SECONDS = Number(window.APP_CONFIG.maxSeconds || 30);
-const CAMERA_USABLE = window.APP_CONFIG.cameraUsable;
 
+let mediaStream = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+let recordedBlob = null;
 let startedAt = null;
 let timerInterval = null;
-let hasStoppedRecording = false;
-let isStartingRecording = false;
-let isStoppingRecording = false;
+let isRecording = false;
 
 function setStatus(text, isError = false) {
+  if (statusLabel) {
+    statusLabel.textContent = text;
+    statusLabel.classList.toggle("error", isError);
+  }
   console[isError ? "error" : "log"](text);
-}
-
-function setPreviewStatus(text, isError = false) {
-  console[isError ? "error" : "log"](text);
-}
-
-
-function startLivePreview() {
-  if (!CAMERA_USABLE || !previewLive) {
-    return;
-  }
-
-  preview.hidden = true;
-  previewLive.hidden = false;
-  previewLive.src = `/host-record/live?ts=${Date.now()}`;
-}
-
-function stopLivePreview() {
-  if (!previewLive) {
-    return;
-  }
-  previewLive.removeAttribute("src");
-  previewLive.hidden = true;
-}
-
-async function showRecordedPreview(playbackRate = 1) {
-  stopLivePreview();
-  preview.hidden = false;
-  preview.srcObject = null;
-  preview.src = `/host-record/preview?ts=${Date.now()}`;
-  preview.loop = true;
-  preview.muted = true;
-  preview.defaultMuted = true;
-  preview.playbackRate = playbackRate;
-
-  try {
-    await preview.play();
-  } catch (_err) {
-    // Autoplay can be blocked by browser policies.
-  }
 }
 
 function updateButtonsForReady() {
@@ -67,19 +33,6 @@ function updateButtonsForReady() {
   submitBtn.disabled = true;
 }
 
-function startTimer() {
-  stopTimer();
-  startedAt = Date.now();
-  timerInterval = setInterval(() => {
-    const elapsed = (Date.now() - startedAt) / 1000;
-    const remaining = Math.max(0, COUNTDOWN_SECONDS - elapsed);
-    timerLabel.textContent = `${Math.ceil(remaining)}s`;
-    if (remaining <= 0) {
-      stopRecording(true);
-    }
-  }, 200);
-}
-
 function stopTimer() {
   if (timerInterval) {
     clearInterval(timerInterval);
@@ -87,168 +40,211 @@ function stopTimer() {
   }
 }
 
-async function postForm(url, body = null) {
-  const response = await fetch(url, {
-    method: "POST",
-    body,
-  });
-
-  if (!response.ok) {
-    let detail = response.statusText;
-    try {
-      const payload = await response.json();
-      detail = payload.detail || detail;
-    } catch (_err) {
-      // ignore parse error
+function startTimer() {
+  stopTimer();
+  startedAt = Date.now();
+  timerInterval = setInterval(() => {
+    const elapsed = (Date.now() - startedAt) / 1000;
+    const remaining = Math.max(0, COUNTDOWN_SECONDS - elapsed);
+    timerLabel.textContent = `${Math.ceil(remaining)}s`;
+    if (remaining <= 0 && isRecording) {
+      stopRecording();
     }
-    throw new Error(detail);
+  }, 200);
+}
+
+function detectMimeType() {
+  const preferred = [
+    "video/mp4;codecs=h264,aac",
+    "video/mp4",
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+  ];
+
+  for (const mime of preferred) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return "";
+}
+
+async function ensureMediaStream() {
+  if (mediaStream) {
+    return mediaStream;
   }
 
-  return response.json();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error("Camera API is not available in this browser.");
+  }
+
+  mediaStream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: "user" },
+    audio: true,
+  });
+
+  preview.srcObject = mediaStream;
+  preview.hidden = false;
+  preview.muted = true;
+  preview.defaultMuted = true;
+  preview.playsInline = true;
+
+  try {
+    await preview.play();
+  } catch (_error) {
+    // User interaction may be required in some browsers.
+  }
+
+  return mediaStream;
 }
 
 async function startRecording() {
-  if (isStartingRecording || isStoppingRecording) {
+  if (isRecording) {
     return;
   }
 
-  isStartingRecording = true;
-  startBtn.disabled = true;
+  const mimeType = detectMimeType();
+  if (!mimeType) {
+    setStatus("This browser cannot record video. Please use Chrome, Safari, or Edge.", true);
+    return;
+  }
 
   try {
+    await ensureMediaStream();
+    recordedChunks = [];
+    recordedBlob = null;
+
+    mediaRecorder = new MediaRecorder(mediaStream, { mimeType });
+    mediaRecorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) {
+        recordedChunks.push(event.data);
+      }
+    };
+
+    mediaRecorder.onstop = async () => {
+      const blobType = mimeType.startsWith("video/mp4") ? "video/mp4" : "video/webm";
+      recordedBlob = new Blob(recordedChunks, { type: blobType });
+      preview.srcObject = null;
+      preview.src = URL.createObjectURL(recordedBlob);
+      preview.loop = true;
+      preview.muted = true;
+      preview.defaultMuted = true;
+      await preview.play().catch(() => {});
+
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      rerecordBtn.disabled = false;
+      submitBtn.disabled = false;
+      timerLabel.textContent = "0s";
+      setStatus("Recording complete. Review and submit.");
+    };
+
+    mediaRecorder.start(250);
+    isRecording = true;
     progressBar.hidden = true;
     progressBar.value = 0;
-    await postForm("/host-record/start");
-    hasStoppedRecording = false;
 
     startBtn.disabled = true;
     stopBtn.disabled = false;
     rerecordBtn.disabled = true;
     submitBtn.disabled = true;
-
-    preview.srcObject = null;
-    preview.removeAttribute("src");
-    preview.load();
-    stopLivePreview();
-    preview.hidden = true;
-
     timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
+    setStatus("Recording...");
     startTimer();
-  } catch (err) {
-    setStatus(`Could not start host recording: ${err.message}`, true);
-    setPreviewStatus("Camera detection failed. Check Raspberry Pi camera connection.", true);
+  } catch (error) {
+    setStatus(`Could not start camera/microphone: ${error.message}`, true);
     updateButtonsForReady();
-  } finally {
-    isStartingRecording = false;
   }
 }
 
-async function stopRecording(autoSubmit = false) {
-  if (isStoppingRecording) {
+function stopRecording() {
+  if (!isRecording || !mediaRecorder) {
     return;
   }
 
-  isStoppingRecording = true;
-  if (!stopBtn.disabled) {
-    stopBtn.disabled = true;
-  }
-
   stopTimer();
+  isRecording = false;
 
-  try {
-    const payload = await postForm("/host-record/stop");
-    hasStoppedRecording = true;
-
-    await showRecordedPreview(5);
-
-    startBtn.disabled = false;
-    rerecordBtn.disabled = false;
-    submitBtn.disabled = false;
-    timerLabel.textContent = "0s";
-    setStatus(`Saved recording #${payload.recording_id} to Raspberry Pi.`);
-    setPreviewStatus("Recording complete. Playback preview is now shown at 5x speed.");
-
-    if (autoSubmit) {
-      await submitRecording(true);
-    }
-  } catch (err) {
-    timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
-    setStatus(`Could not stop recording: ${err.message}`, true);
-    updateButtonsForReady();
-  } finally {
-    isStoppingRecording = false;
+  if (mediaRecorder.state !== "inactive") {
+    mediaRecorder.stop();
   }
 }
 
-async function resetRecorder() {
+async function rerecord() {
   stopTimer();
-  try {
-    await postForm("/host-record/reset");
-  } catch (_err) {
-    // keep resetting UI even if backend was already clean
-  }
-
-  hasStoppedRecording = false;
-  preview.hidden = true;
-  preview.srcObject = null;
+  recordedChunks = [];
+  recordedBlob = null;
   preview.removeAttribute("src");
-  preview.load();
-  startLivePreview();
+  preview.srcObject = null;
+
+  if (mediaStream) {
+    preview.srcObject = mediaStream;
+    await preview.play().catch(() => {});
+  }
 
   timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
   updateButtonsForReady();
-  setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
-  setPreviewStatus(
-    CAMERA_USABLE
-      ? "Camera detection successful. Ready for a new recording preview."
-      : "Camera preview unavailable. Start recording to verify camera access.",
-    !CAMERA_USABLE
-  );
+  setStatus("Ready. Press Record to capture your message.");
 }
 
-async function submitRecording(autoSubmit = false) {
-  if (autoSubmit) {
+async function submitRecording() {
+  if (!recordedBlob) {
+    setStatus("Please record a video first.", true);
     return;
   }
 
-  if (!hasStoppedRecording) {
-    setStatus("Stop recording before submitting.", true);
-    return;
-  }
+  const elapsedSeconds = startedAt ? (Date.now() - startedAt) / 1000 : COUNTDOWN_SECONDS;
+  const durationSeconds = Math.max(0.1, Math.min(COUNTDOWN_SECONDS, elapsedSeconds));
+
+  const extension = recordedBlob.type === "video/mp4" ? "mp4" : "webm";
+  const file = new File([recordedBlob], `guest-recording.${extension}`, {
+    type: recordedBlob.type,
+  });
 
   const formData = new FormData();
-  formData.append("guest_name", "");
+  formData.append("video", file);
+  formData.append("duration_seconds", durationSeconds.toFixed(2));
+  formData.append("guest_name", (guestNameInput?.value || "").trim());
 
   progressBar.hidden = false;
-  progressBar.value = 35;
+  progressBar.value = 40;
   submitBtn.disabled = true;
 
   try {
-    await postForm("/host-record/submit", formData);
+    const response = await fetch("/upload", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const payload = await response.json();
+        detail = payload.detail || detail;
+      } catch (_err) {
+        // ignore parse errors
+      }
+      throw new Error(detail);
+    }
+
     progressBar.value = 100;
-    setStatus(autoSubmit ? "Auto-saved successfully." : "Saved to Raspberry Pi successfully. Thank you!");
+    setStatus("Saved successfully. Thank you!");
     updateButtonsForReady();
     timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
-  } catch (err) {
+  } catch (error) {
     progressBar.value = 0;
     submitBtn.disabled = false;
-    setStatus(`Submit failed: ${err.message}`, true);
+    setStatus(`Submit failed: ${error.message}`, true);
   }
 }
 
 startBtn.addEventListener("click", startRecording);
-stopBtn.addEventListener("click", () => stopRecording(false));
-rerecordBtn.addEventListener("click", resetRecorder);
-submitBtn.addEventListener("click", () => submitRecording(false));
+stopBtn.addEventListener("click", stopRecording);
+rerecordBtn.addEventListener("click", rerecord);
+submitBtn.addEventListener("click", submitRecording);
 
 updateButtonsForReady();
-preview.hidden = true;
+preview.hidden = false;
 timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
-startLivePreview();
-setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
-setPreviewStatus(
-  CAMERA_USABLE
-    ? "Camera detection successful. Live preview appears straight away."
-    : "Camera preview unavailable. Start recording to verify camera access.",
-  !CAMERA_USABLE
-);
+setStatus("Ready. Press Record to capture video from your camera.");
