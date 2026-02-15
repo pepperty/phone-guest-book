@@ -10,65 +10,20 @@ const guestNameInput = document.getElementById("guest-name");
 
 const MAX_SECONDS = window.APP_CONFIG.maxSeconds;
 
-let stream = null;
-let mediaRecorder = null;
-let chunks = [];
-let blob = null;
 let startedAt = null;
 let timerInterval = null;
-let chosenMimeType = "video/webm";
-let selectedDevices = { videoId: null, audioId: null };
+let hasStoppedRecording = false;
 
 function setStatus(text, isError = false) {
   statusLabel.textContent = text;
   statusLabel.classList.toggle("error", isError);
 }
 
-function pickMimeType() {
-  const candidates = [
-    "video/mp4;codecs=h264,aac",
-    "video/mp4",
-    "video/webm;codecs=vp9,opus",
-    "video/webm;codecs=vp8,opus",
-    "video/webm",
-  ];
-
-  for (const candidate of candidates) {
-    if (MediaRecorder.isTypeSupported(candidate)) {
-      return candidate;
-    }
-  }
-  return "video/webm";
-}
-
-
-async function detectInputDevices() {
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  const videoInputs = devices.filter((device) => device.kind === "videoinput");
-  const audioInputs = devices.filter((device) => device.kind === "audioinput");
-
-  selectedDevices = {
-    videoId: videoInputs[0]?.deviceId ?? null,
-    audioId: audioInputs[0]?.deviceId ?? null,
-  };
-
-  const cameraLabel = videoInputs[0]?.label || "camera unavailable";
-  const micLabel = audioInputs[0]?.label || "microphone unavailable";
-  setStatus(`Ready to record. Camera: ${cameraLabel}. Microphone: ${micLabel}.`);
-}
-
-async function initStream() {
-  if (!stream) {
-    await detectInputDevices();
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: selectedDevices.videoId ? { deviceId: { exact: selectedDevices.videoId } } : { facingMode: "environment" },
-      audio: selectedDevices.audioId ? { deviceId: { exact: selectedDevices.audioId } } : true,
-    });
-  }
-  preview.srcObject = stream;
-  preview.muted = true;
-  preview.controls = false;
-  preview.play();
+function updateButtonsForReady() {
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  rerecordBtn.disabled = true;
+  submitBtn.disabled = true;
 }
 
 function startTimer() {
@@ -90,122 +45,124 @@ function stopTimer() {
   }
 }
 
+async function postForm(url, body = null) {
+  const response = await fetch(url, {
+    method: "POST",
+    body,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const payload = await response.json();
+      detail = payload.detail || detail;
+    } catch (_err) {
+      // ignore parse error
+    }
+    throw new Error(detail);
+  }
+
+  return response.json();
+}
+
 async function startRecording() {
   try {
-    await initStream();
-    chunks = [];
-    blob = null;
-    chosenMimeType = pickMimeType();
+    progressBar.hidden = true;
+    await postForm("/host-record/start");
+    hasStoppedRecording = false;
 
-    mediaRecorder = new MediaRecorder(stream, { mimeType: chosenMimeType });
-    mediaRecorder.ondataavailable = (evt) => {
-      if (evt.data && evt.data.size > 0) {
-        chunks.push(evt.data);
-      }
-    };
-
-    mediaRecorder.onstop = () => {
-      blob = new Blob(chunks, { type: chosenMimeType.split(";")[0] });
-      const url = URL.createObjectURL(blob);
-      preview.srcObject = null;
-      preview.src = url;
-      preview.muted = false;
-      preview.controls = true;
-
-      startBtn.disabled = true;
-      stopBtn.disabled = true;
-      rerecordBtn.disabled = false;
-      submitBtn.disabled = false;
-      setStatus("Review your recording, then submit.");
-    };
-
-    mediaRecorder.start(200);
     startBtn.disabled = true;
     stopBtn.disabled = false;
     rerecordBtn.disabled = true;
     submitBtn.disabled = true;
-    setStatus("Recording started...");
+
+    preview.srcObject = null;
+    preview.removeAttribute("src");
+    preview.load();
+
+    setStatus("Recording started on Raspberry Pi camera + microphone...");
     startTimer();
   } catch (err) {
-    console.error(err);
-    setStatus("Could not access camera/microphone. Use HTTPS and grant permission.", true);
+    setStatus(`Could not start host recording: ${err.message}`, true);
   }
 }
 
-function stopRecording() {
-  if (mediaRecorder && mediaRecorder.state !== "inactive") {
-    mediaRecorder.stop();
+async function stopRecording() {
+  if (!stopBtn.disabled) {
+    stopBtn.disabled = true;
   }
+
   stopTimer();
-  timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
+
+  try {
+    const payload = await postForm("/host-record/stop");
+    hasStoppedRecording = true;
+
+    preview.srcObject = null;
+    preview.src = payload.preview_url;
+    preview.muted = false;
+    preview.controls = true;
+    preview.play().catch(() => {});
+
+    startBtn.disabled = true;
+    rerecordBtn.disabled = false;
+    submitBtn.disabled = false;
+    timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
+    setStatus("Review your Raspberry Pi recording, then submit.");
+  } catch (err) {
+    timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
+    setStatus(`Could not stop recording: ${err.message}`, true);
+    updateButtonsForReady();
+  }
 }
 
 async function resetRecorder() {
   stopTimer();
-  if (preview.src && preview.srcObject == null) {
-    URL.revokeObjectURL(preview.src);
+  try {
+    await postForm("/host-record/reset");
+  } catch (_err) {
+    // keep resetting UI even if backend was already clean
   }
-  await initStream();
-  blob = null;
-  startBtn.disabled = false;
-  stopBtn.disabled = true;
-  rerecordBtn.disabled = true;
-  submitBtn.disabled = true;
+
+  hasStoppedRecording = false;
+  preview.srcObject = null;
+  preview.removeAttribute("src");
+  preview.load();
+
   timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
-  setStatus("Ready to record. Tap Record to initialize camera and microphone.");
+  updateButtonsForReady();
+  setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
 }
 
-function uploadRecording() {
-  if (!blob) {
-    setStatus("No recording to upload.", true);
+async function submitRecording() {
+  if (!hasStoppedRecording) {
+    setStatus("Stop recording before submitting.", true);
     return;
   }
 
-  const duration = Math.min(MAX_SECONDS, (Date.now() - startedAt) / 1000);
-  const ext = blob.type.includes("mp4") ? "mp4" : "webm";
   const formData = new FormData();
-  formData.append("video", blob, `guest-message.${ext}`);
-  formData.append("duration_seconds", duration.toString());
   formData.append("guest_name", guestNameInput.value.trim());
 
   progressBar.hidden = false;
-  progressBar.value = 0;
+  progressBar.value = 35;
   submitBtn.disabled = true;
 
-  const xhr = new XMLHttpRequest();
-  xhr.open("POST", "/upload");
-
-  xhr.upload.onprogress = (evt) => {
-    if (evt.lengthComputable) {
-      progressBar.value = (evt.loaded / evt.total) * 100;
-    }
-  };
-
-  xhr.onload = () => {
+  try {
+    await postForm("/host-record/submit", formData);
+    progressBar.value = 100;
+    setStatus("Saved to Raspberry Pi successfully. Thank you!");
+    updateButtonsForReady();
+  } catch (err) {
+    progressBar.value = 0;
     submitBtn.disabled = false;
-    if (xhr.status >= 200 && xhr.status < 300) {
-      progressBar.value = 100;
-      setStatus("Uploaded successfully. Thank you!");
-      rerecordBtn.disabled = false;
-    } else {
-      const detail = (() => {
-        try { return JSON.parse(xhr.responseText).detail; } catch { return xhr.responseText; }
-      })();
-      setStatus(`Upload failed: ${detail}`, true);
-    }
-  };
-
-  xhr.onerror = () => {
-    submitBtn.disabled = false;
-    setStatus("Upload failed due to network error.", true);
-  };
-
-  xhr.send(formData);
+    setStatus(`Submit failed: ${err.message}`, true);
+  }
 }
 
 startBtn.addEventListener("click", startRecording);
 stopBtn.addEventListener("click", stopRecording);
 rerecordBtn.addEventListener("click", resetRecorder);
-submitBtn.addEventListener("click", uploadRecording);
+submitBtn.addEventListener("click", submitRecording);
 
-setStatus("Ready to record. Tap Record to initialize camera and microphone.");
+updateButtonsForReady();
+setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");

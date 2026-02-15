@@ -1,6 +1,6 @@
 # Phone Video Guest Book (Flask)
 
-A production-focused **Flask** web app for a wedding/event “phone video guest book”: guests record short videos in their mobile browser, review, and upload.
+A production-focused **Flask** web app for a wedding/event “phone video guest book”: guests trigger recording from the web page, while capture happens on the **Raspberry Pi host camera + microphone** and is saved locally on the Pi.
 
 ## What this app provides
 
@@ -9,9 +9,14 @@ A production-focused **Flask** web app for a wedding/event “phone video guest 
   - Big **Record**, **Stop**, **Re-record**, **Submit** buttons
   - Raspberry Pi host camera/microphone detection status
   - Remaining-time countdown (configurable max duration)
-  - Preview before upload
-  - Upload progress indicator
-- Upload endpoint (`/upload`) with server-side safeguards:
+  - Preview before submit
+  - Save progress indicator
+- Host recording endpoints (`/host-record/*`) with server-side safeguards:
+  - Uses `ffmpeg` on the Pi host
+  - Max duration enforcement
+  - Max size validation
+  - MP4 signature validation
+- Legacy upload endpoint (`/upload`) with server-side safeguards:
   - Max duration validation
   - Max size validation
   - Binary signature check for MP4/WebM
@@ -55,6 +60,7 @@ A production-focused **Flask** web app for a wedding/event “phone video guest 
 
 - Python 3.11+
 - Linux/macOS/Windows (Raspberry Pi OS supported)
+- `ffmpeg` installed on Raspberry Pi host (required for host camera/microphone recording)
 
 ---
 
@@ -95,7 +101,7 @@ These are exact commands for Raspberry Pi OS (Bookworm/Bullseye).
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv python3-pip nginx
+sudo apt install -y python3 python3-venv python3-pip nginx ffmpeg
 ```
 
 ### 2) Copy project and install Python deps
@@ -186,12 +192,22 @@ If your Pi camera appears as a different device node, adjust the `devices` secti
 ---
 
 
-## Raspberry Pi camera/microphone detection
+## Raspberry Pi camera/microphone host recording
 
 On the guest page, the app now shows whether host media devices were detected (`/dev/video*` and `/dev/snd/*`).
-When recording starts, the browser attempts to select the first available video and audio input devices.
+When recording starts, the Flask server launches `ffmpeg` on the Raspberry Pi host and records from:
 
-> Note: browser permissions still apply. If camera/mic access is denied in Chromium/Safari, recording cannot start.
+- video device: `PI_VIDEO_DEVICE` (default `/dev/video0`)
+- audio device: `PI_AUDIO_DEVICE` (default `default`)
+
+This means recordings are always captured and stored on the Raspberry Pi host, not on the guest phone.
+
+If your Pi uses different device names, set environment variables, for example:
+
+```bash
+export PI_VIDEO_DEVICE=/dev/video0
+export PI_AUDIO_DEVICE=default
+```
 
 ## Nginx reverse proxy + TLS (important for phone camera/mic)
 
@@ -238,6 +254,11 @@ server {
 ## Routes
 
 - `GET /`
+- `POST /host-record/start`
+- `POST /host-record/stop`
+- `GET /host-record/preview`
+- `POST /host-record/submit`
+- `POST /host-record/reset`
 - `POST /upload`
 - `GET /admin`
 - `POST /admin/login`
@@ -254,4 +275,3 @@ Back up both:
 
 - `guestbook.db`
 - `uploads/`
-
