@@ -38,6 +38,9 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-me-now")
 SESSION_SECRET = os.getenv("SESSION_SECRET", secrets.token_hex(32))
 PI_VIDEO_DEVICE = os.getenv("PI_VIDEO_DEVICE", "/dev/video0")
 PI_AUDIO_DEVICE = os.getenv("PI_AUDIO_DEVICE", "default")
+LIBCAMERA_PREVIEW_WIDTH = os.getenv("LIBCAMERA_PREVIEW_WIDTH", "1280")
+LIBCAMERA_PREVIEW_HEIGHT = os.getenv("LIBCAMERA_PREVIEW_HEIGHT", "720")
+LIBCAMERA_PREVIEW_FRAMERATE = os.getenv("LIBCAMERA_PREVIEW_FRAMERATE", "30")
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["SECRET_KEY"] = SESSION_SECRET
@@ -94,16 +97,49 @@ def resolve_video_device() -> Optional[str]:
     return None
 
 
+def can_stream_libcamera() -> bool:
+    probe_cmd = [
+        "libcamera-vid",
+        "-n",
+        "-t",
+        "800",
+        "--width",
+        LIBCAMERA_PREVIEW_WIDTH,
+        "--height",
+        LIBCAMERA_PREVIEW_HEIGHT,
+        "--framerate",
+        LIBCAMERA_PREVIEW_FRAMERATE,
+        "--codec",
+        "mjpeg",
+        "-o",
+        "/dev/null",
+    ]
+    try:
+        probe = subprocess.run(
+            probe_cmd,
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
 def detect_host_media_devices() -> dict[str, object]:
     video_devices = sorted(str(path) for path in Path("/dev").glob("video*"))
     audio_devices = sorted(str(path) for path in Path("/dev/snd").glob("*")) if Path("/dev/snd").exists() else []
     selected_video_device = resolve_video_device() if video_devices else None
+    libcamera_usable = can_stream_libcamera()
+    camera_backend = "v4l2" if selected_video_device else ("libcamera" if libcamera_usable else None)
     return {
         "video_devices": video_devices,
         "audio_devices": audio_devices,
-        "camera_detected": len(video_devices) > 0,
-        "camera_usable": selected_video_device is not None,
+        "camera_detected": len(video_devices) > 0 or libcamera_usable,
+        "camera_usable": selected_video_device is not None or libcamera_usable,
         "selected_video_device": selected_video_device,
+        "camera_backend": camera_backend,
         "microphone_detected": len(audio_devices) > 0,
     }
 
@@ -281,6 +317,87 @@ def stream_live_camera_preview(video_device: str) -> Iterator[bytes]:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=1)
+
+
+def stream_live_camera_preview_libcamera() -> Iterator[bytes]:
+    libcamera_cmd = [
+        "libcamera-vid",
+        "-n",
+        "-t",
+        "0",
+        "--width",
+        LIBCAMERA_PREVIEW_WIDTH,
+        "--height",
+        LIBCAMERA_PREVIEW_HEIGHT,
+        "--framerate",
+        LIBCAMERA_PREVIEW_FRAMERATE,
+        "--codec",
+        "mjpeg",
+        "-o",
+        "-",
+    ]
+    ffmpeg_cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "mjpeg",
+        "-i",
+        "pipe:0",
+        "-vf",
+        "scale=960:-1",
+        "-r",
+        "10",
+        "-q:v",
+        "7",
+        "-f",
+        "mpjpeg",
+        "pipe:1",
+    ]
+
+    try:
+        libcamera_process = subprocess.Popen(
+            libcamera_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        return
+
+    ffmpeg_process = subprocess.Popen(
+        ffmpeg_cmd,
+        stdin=libcamera_process.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if libcamera_process.stdout:
+        libcamera_process.stdout.close()
+
+    try:
+        if not ffmpeg_process.stdout:
+            return
+        while True:
+            chunk = ffmpeg_process.stdout.read1(8192)
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        if ffmpeg_process.poll() is None:
+            ffmpeg_process.terminate()
+            try:
+                ffmpeg_process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                ffmpeg_process.kill()
+                ffmpeg_process.wait(timeout=1)
+
+        if libcamera_process.poll() is None:
+            libcamera_process.terminate()
+            try:
+                libcamera_process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                libcamera_process.kill()
+                libcamera_process.wait(timeout=1)
 
 def stop_active_process() -> tuple[float, Optional[str], int]:
     process = active_host_recording.get("process")
@@ -484,21 +601,14 @@ def host_record_stop():
 @app.get("/host-record/live")
 def host_record_live():
     host_media = detect_host_media_devices()
-    if not host_media["camera_detected"]:
+    if not host_media["camera_usable"]:
         abort(404, description="Raspberry Pi camera not detected")
 
     selected_video_device = resolve_video_device()
-    if not selected_video_device:
-        abort(
-            404,
-            description=(
-                "No usable Raspberry Pi camera stream available. "
-                f"Set PI_VIDEO_DEVICE to one of: {', '.join(iter_video_candidates())}"
-            ),
-        )
+    stream = stream_live_camera_preview(selected_video_device) if selected_video_device else stream_live_camera_preview_libcamera()
 
     return Response(
-        stream_live_camera_preview(selected_video_device),
+        stream,
         mimetype="multipart/x-mixed-replace; boundary=ffmpeg",
         headers={"Cache-Control": "no-store"},
     )
