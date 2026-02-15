@@ -187,6 +187,52 @@ def wait_for_file_ready(path: Path, timeout_seconds: float = 2.0) -> bool:
         return False
 
 
+
+
+def stream_live_camera_preview() -> Iterator[bytes]:
+    ffmpeg_cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "v4l2",
+        "-i",
+        PI_VIDEO_DEVICE,
+        "-vf",
+        "scale=960:-1",
+        "-r",
+        "10",
+        "-q:v",
+        "7",
+        "-f",
+        "mpjpeg",
+        "pipe:1",
+    ]
+
+    process = subprocess.Popen(
+        ffmpeg_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    try:
+        if not process.stdout:
+            return
+        while True:
+            chunk = process.stdout.read1(8192)
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1)
+
 def stop_active_process() -> tuple[float, Optional[str], int]:
     process = active_host_recording.get("process")
     started_at = active_host_recording.get("started_at")
@@ -372,6 +418,20 @@ def host_record_stop():
         }
     )
 
+
+
+
+@app.get("/host-record/live")
+def host_record_live():
+    host_media = detect_host_media_devices()
+    if not host_media["camera_detected"]:
+        abort(404, description="Raspberry Pi camera not detected")
+
+    return Response(
+        stream_live_camera_preview(),
+        mimetype="multipart/x-mixed-replace; boundary=ffmpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 @app.get("/host-record/preview")
 def host_record_preview():

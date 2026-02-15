@@ -3,6 +3,7 @@ const stopBtn = document.getElementById("stop-btn");
 const submitBtn = document.getElementById("submit-btn");
 const rerecordBtn = document.getElementById("rerecord-btn");
 const preview = document.getElementById("preview");
+const previewLive = document.getElementById("preview-live");
 const timerLabel = document.getElementById("timer");
 const statusLabel = document.getElementById("status");
 const previewStatusLabel = document.getElementById("preview-status");
@@ -24,6 +25,25 @@ function setStatus(text, isError = false) {
 function setPreviewStatus(text, isError = false) {
   previewStatusLabel.textContent = text;
   previewStatusLabel.classList.toggle("error", isError);
+}
+
+
+function startLivePreview() {
+  if (!CAMERA_DETECTED || !previewLive) {
+    return;
+  }
+
+  preview.hidden = true;
+  previewLive.hidden = false;
+  previewLive.src = `/host-record/live?ts=${Date.now()}`;
+}
+
+function stopLivePreview() {
+  if (!previewLive) {
+    return;
+  }
+  previewLive.removeAttribute("src");
+  previewLive.hidden = true;
 }
 
 function updateButtonsForReady() {
@@ -86,6 +106,7 @@ async function startRecording() {
     preview.srcObject = null;
     preview.removeAttribute("src");
     preview.load();
+    startLivePreview();
 
     setStatus("Recording started on Raspberry Pi camera + microphone...");
     setPreviewStatus("Camera recording in progress...");
@@ -107,6 +128,8 @@ async function stopRecording() {
     const payload = await postForm("/host-record/stop");
     hasStoppedRecording = true;
 
+    stopLivePreview();
+    preview.hidden = false;
     preview.srcObject = null;
     preview.src = payload.preview_url;
     preview.muted = false;
@@ -135,9 +158,11 @@ async function resetRecorder() {
   }
 
   hasStoppedRecording = false;
+  preview.hidden = true;
   preview.srcObject = null;
   preview.removeAttribute("src");
   preview.load();
+  startLivePreview();
 
   timerLabel.textContent = `${MAX_SECONDS.toFixed(1)}s remaining`;
   updateButtonsForReady();
@@ -181,6 +206,8 @@ rerecordBtn.addEventListener("click", resetRecorder);
 submitBtn.addEventListener("click", submitRecording);
 
 updateButtonsForReady();
+preview.hidden = true;
+startLivePreview();
 setStatus("Ready. Press Record to use Raspberry Pi camera and microphone.");
 setPreviewStatus(
   CAMERA_DETECTED
