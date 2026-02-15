@@ -93,10 +93,38 @@ async function ensureMediaStream() {
     );
   }
 
-  mediaStream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: "user" },
-    audio: true,
-  });
+  const mediaConstraints = [
+    {
+      constraints: { video: { facingMode: "user" }, audio: true },
+    },
+    {
+      constraints: { video: true, audio: true },
+    },
+    {
+      constraints: { video: { facingMode: "environment" }, audio: true },
+    },
+    {
+      constraints: { video: true, audio: false },
+    },
+  ];
+
+  let lastError = null;
+
+  for (const candidate of mediaConstraints) {
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia(candidate.constraints);
+      if (!candidate.constraints.audio) {
+        setStatus("Microphone not detected. Recording video without audio.");
+      }
+      break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (!mediaStream) {
+    throw lastError || new Error("No camera/microphone device found.");
+  }
 
   preview.srcObject = mediaStream;
   preview.hidden = false;
