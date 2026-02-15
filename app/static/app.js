@@ -43,6 +43,23 @@ function stopLivePreview() {
   previewLive.hidden = true;
 }
 
+async function showRecordedPreview(playbackRate = 1) {
+  stopLivePreview();
+  preview.hidden = false;
+  preview.srcObject = null;
+  preview.src = `/host-record/preview?ts=${Date.now()}`;
+  preview.loop = true;
+  preview.muted = true;
+  preview.defaultMuted = true;
+  preview.playbackRate = playbackRate;
+
+  try {
+    await preview.play();
+  } catch (_err) {
+    // Autoplay can be blocked by browser policies.
+  }
+}
+
 function updateButtonsForReady() {
   startBtn.disabled = false;
   stopBtn.disabled = true;
@@ -112,7 +129,8 @@ async function startRecording() {
     preview.srcObject = null;
     preview.removeAttribute("src");
     preview.load();
-    startLivePreview();
+    stopLivePreview();
+    preview.hidden = true;
 
     timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
     startTimer();
@@ -141,18 +159,14 @@ async function stopRecording(autoSubmit = false) {
     const payload = await postForm("/host-record/stop");
     hasStoppedRecording = true;
 
-    stopLivePreview();
-    preview.hidden = true;
-    preview.srcObject = null;
-    preview.removeAttribute("src");
-    preview.load();
+    await showRecordedPreview(5);
 
     startBtn.disabled = false;
-    rerecordBtn.disabled = true;
-    submitBtn.disabled = true;
+    rerecordBtn.disabled = false;
+    submitBtn.disabled = false;
     timerLabel.textContent = "0s";
     setStatus(`Saved recording #${payload.recording_id} to Raspberry Pi.`);
-    setPreviewStatus("Recording complete and saved with a timestamped filename.");
+    setPreviewStatus("Recording complete. Playback preview is now shown at 5x speed.");
 
     if (autoSubmit) {
       await submitRecording(true);
