@@ -628,6 +628,14 @@ def host_record_start():
         except FileNotFoundError:
             abort(500, description="ffmpeg is required on the Raspberry Pi host")
 
+        # Fail fast when ffmpeg exits immediately (busy device, bad codec, etc.)
+        time.sleep(0.35)
+        if process.poll() is not None:
+            startup_error = process.stderr.read() if process.stderr else ""
+            cleanup_active_recording()
+            detail = (startup_error or "ffmpeg exited before recording could start").strip()
+            abort(500, description=f"Unable to start recording: {detail[:220]}")
+
         active_host_recording["process"] = process
         active_host_recording["temp_path"] = str(temp_path)
         active_host_recording["started_at"] = time.time()
@@ -703,6 +711,11 @@ def host_record_stop():
 
 @app.get("/host-record/live")
 def host_record_live():
+    with recording_lock:
+        process = active_host_recording.get("process")
+        if isinstance(process, subprocess.Popen) and process.poll() is None:
+            abort(409, description="Live preview is unavailable while recording is in progress")
+
     host_media = detect_host_media_devices()
     if not host_media["camera_usable"]:
         abort(404, description="Raspberry Pi camera not detected")
