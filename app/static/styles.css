@@ -29,6 +29,12 @@ video {
   margin: 1rem 0;
 }
 
+.preview-status {
+  margin: -0.35rem 0 1rem 0;
+  font-size: 0.95rem;
+  color: #047857;
+}
+
 .controls {
   display: grid;
   grid-template-columns: 1fr 1fr;
