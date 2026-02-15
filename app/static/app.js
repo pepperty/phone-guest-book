@@ -95,16 +95,17 @@ async function ensureMediaStream() {
 
   const mediaConstraints = [
     {
-      constraints: { video: { facingMode: "user" }, audio: true },
-    },
-    {
       constraints: { video: true, audio: true },
     },
     {
-      constraints: { video: { facingMode: "environment" }, audio: true },
+      constraints: { video: true, audio: false },
+      warning: "Microphone not detected. Recording video without audio.",
     },
     {
-      constraints: { video: true, audio: false },
+      constraints: { video: { facingMode: { ideal: "user" } }, audio: true },
+    },
+    {
+      constraints: { video: { facingMode: { ideal: "environment" } }, audio: true },
     },
   ];
 
@@ -113,8 +114,8 @@ async function ensureMediaStream() {
   for (const candidate of mediaConstraints) {
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia(candidate.constraints);
-      if (!candidate.constraints.audio) {
-        setStatus("Microphone not detected. Recording video without audio.");
+      if (candidate.warning) {
+        setStatus(candidate.warning);
       }
       break;
     } catch (error) {
@@ -123,6 +124,12 @@ async function ensureMediaStream() {
   }
 
   if (!mediaStream) {
+    const normalizedErrorName = String(lastError?.name || "").toLowerCase();
+    if (normalizedErrorName.includes("notfound") || normalizedErrorName.includes("overconstrained")) {
+      throw new Error(
+        "No camera was found. If this is a laptop/desktop kiosk, connect a webcam or use a phone with a camera."
+      );
+    }
     throw lastError || new Error("No camera/microphone device found.");
   }
 
