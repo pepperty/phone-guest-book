@@ -42,6 +42,17 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_BYTES
 rate_limit_cache: dict[str, list[float]] = {}
 
 
+def detect_host_media_devices() -> dict[str, object]:
+    video_devices = sorted(str(path) for path in Path("/dev").glob("video*"))
+    audio_devices = sorted(str(path) for path in Path("/dev/snd").glob("*")) if Path("/dev/snd").exists() else []
+    return {
+        "video_devices": video_devices,
+        "audio_devices": audio_devices,
+        "camera_detected": len(video_devices) > 0,
+        "microphone_detected": len(audio_devices) > 0,
+    }
+
+
 @contextmanager
 def db_conn() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(DB_PATH)
@@ -155,11 +166,13 @@ def file_too_large(_error: RequestEntityTooLarge):
 
 @app.get("/")
 def index() -> str:
+    host_media = detect_host_media_devices()
     return render_template(
         "index.html",
         max_seconds=MAX_SECONDS,
         message_prompt=MESSAGE_PROMPT,
         max_size_mb=MAX_FILE_SIZE_MB,
+        host_media=host_media,
     )
 
 

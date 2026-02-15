@@ -16,6 +16,22 @@
 
     <video id="preview" playsinline muted></video>
 
+    <section class="host-media-status">
+      <h2>Raspberry Pi host media</h2>
+      <p>
+        Camera:
+        <strong>{{ "detected" if host_media.camera_detected else "not detected" }}</strong>
+        · Microphone:
+        <strong>{{ "detected" if host_media.microphone_detected else "not detected" }}</strong>
+      </p>
+      {% if host_media.camera_detected %}
+      <p class="notes">Camera devices: {{ host_media.video_devices | join(", ") }}</p>
+      {% endif %}
+      {% if host_media.microphone_detected %}
+      <p class="notes">Audio devices: {{ host_media.audio_devices | join(", ") }}</p>
+      {% endif %}
+    </section>
+
     <section class="controls">
       <div id="timer">{{ max_seconds }}s remaining</div>
       <button id="start-btn" class="primary">Record</button>
