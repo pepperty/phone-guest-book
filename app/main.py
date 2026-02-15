@@ -224,22 +224,24 @@ def build_recording_command(
     else:
         ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
 
-    ffmpeg_cmd.extend(
-        [
-            "-t",
-            str(MAX_SECONDS),
-            "-c:v",
-            video_codec,
-            "-preset",
-            "veryfast",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            str(output_path),
-        ]
-    )
+    ffmpeg_cmd.extend(["-t", str(MAX_SECONDS), "-c:v", video_codec])
+
+    # Encoder-specific tuning avoids startup failures on hardware codecs that
+    # do not support x264-only options such as `-preset`.
+    if video_codec in {"libx264", "libx265"}:
+        ffmpeg_cmd.extend(["-preset", "veryfast"])
+
+    ffmpeg_cmd.extend(["-pix_fmt", "yuv420p", "-c:a", "aac", str(output_path)])
     return ffmpeg_cmd
+
+
+def read_process_error(process: Optional[subprocess.Popen]) -> str:
+    if not isinstance(process, subprocess.Popen) or not process.stderr:
+        return ""
+    try:
+        return (process.stderr.read() or "").strip()
+    except Exception:
+        return ""
 
 
 @contextmanager
@@ -660,7 +662,7 @@ def host_record_start():
 
         process = None
         aux_process = None
-        startup_error = ""
+        startup_errors: list[str] = []
         stop_strategy = "ffmpeg_stdin"
 
         if selected_video_device:
@@ -678,12 +680,18 @@ def host_record_start():
                     )
                 except FileNotFoundError:
                     abort(500, description="ffmpeg is required on the Raspberry Pi host")
+                except OSError as error:
+                    startup_errors.append(f"{preferred_codec}: {error}")
+                    process = None
+                    continue
 
                 time.sleep(0.35)
                 if process.poll() is None:
                     break
 
-                startup_error = ((process.stderr.read() if process.stderr else "") or startup_error).strip()
+                startup_error = read_process_error(process)
+                if startup_error:
+                    startup_errors.append(f"{preferred_codec}: {startup_error}")
                 process = None
 
         if process is None and libcamera_usable:
@@ -715,20 +723,29 @@ def host_record_start():
                 input_args = ["-f", "mjpeg", "-i", "pipe:0"]
                 for preferred_codec in iter_host_video_codecs():
                     ffmpeg_cmd = build_recording_command(input_args, temp_path, preferred_codec, selected_audio_device)
-                    process = subprocess.Popen(
-                        ffmpeg_cmd,
-                        stdin=aux_process.stdout,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
+                    try:
+                        process = subprocess.Popen(
+                            ffmpeg_cmd,
+                            stdin=aux_process.stdout,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                        )
+                    except FileNotFoundError:
+                        abort(500, description="ffmpeg is required on the Raspberry Pi host")
+                    except OSError as error:
+                        startup_errors.append(f"libcamera/{preferred_codec}: {error}")
+                        process = None
+                        continue
                     stop_strategy = "terminate"
 
                     time.sleep(0.45)
                     if process.poll() is None:
                         break
 
-                    startup_error = ((process.stderr.read() if process.stderr else "") or startup_error).strip()
+                    startup_error = read_process_error(process)
+                    if startup_error:
+                        startup_errors.append(f"libcamera/{preferred_codec}: {startup_error}")
                     process = None
 
                 aux_process.stdout.close()
@@ -738,9 +755,9 @@ def host_record_start():
         if process is None:
             cleanup_active_recording()
             if selected_video_device:
-                detail = startup_error or "v4l2 start failed"
+                detail = startup_errors[0] if startup_errors else "v4l2 start failed"
             else:
-                detail = startup_error or "no usable camera backend"
+                detail = startup_errors[0] if startup_errors else "no usable camera backend"
             abort(500, description=f"Unable to start recording: {detail[:220]}")
 
         active_host_recording["process"] = process
