@@ -558,8 +558,11 @@ def host_record_start():
     host_media = detect_host_media_devices()
     if not host_media["camera_detected"]:
         abort(400, description="Raspberry Pi camera not detected")
+
     selected_video_device = resolve_video_device()
-    selected_audio_device = resolve_audio_device()
+    if not selected_video_device and Path(PI_VIDEO_DEVICE).exists():
+        selected_video_device = PI_VIDEO_DEVICE
+
     if not selected_video_device:
         abort(
             400,
@@ -569,14 +572,7 @@ def host_record_start():
             ),
         )
 
-    if not selected_audio_device:
-        abort(
-            400,
-            description=(
-                "No usable Raspberry Pi microphone device found. "
-                f"Set PI_AUDIO_DEVICE to one of: {', '.join(iter_audio_candidates())}"
-            ),
-        )
+    selected_audio_device = resolve_audio_device()
 
     with recording_lock:
         existing = active_host_recording.get("process")
@@ -599,22 +595,27 @@ def host_record_start():
             "v4l2",
             "-i",
             selected_video_device,
-            "-f",
-            "alsa",
-            "-i",
-            selected_audio_device,
-            "-t",
-            str(MAX_SECONDS),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            str(temp_path),
         ]
+        if selected_audio_device:
+            ffmpeg_cmd.extend(["-f", "alsa", "-i", selected_audio_device])
+        else:
+            ffmpeg_cmd.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"])
+
+        ffmpeg_cmd.extend(
+            [
+                "-t",
+                str(MAX_SECONDS),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                str(temp_path),
+            ]
+        )
 
         try:
             process = subprocess.Popen(
