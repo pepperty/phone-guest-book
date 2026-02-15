@@ -13,6 +13,8 @@ const CAMERA_USABLE = window.APP_CONFIG.cameraUsable;
 let startedAt = null;
 let timerInterval = null;
 let hasStoppedRecording = false;
+let isStartingRecording = false;
+let isStoppingRecording = false;
 
 function setStatus(text, isError = false) {
   console[isError ? "error" : "log"](text);
@@ -49,6 +51,7 @@ function updateButtonsForReady() {
 }
 
 function startTimer() {
+  stopTimer();
   startedAt = Date.now();
   timerInterval = setInterval(() => {
     const elapsed = (Date.now() - startedAt) / 1000;
@@ -88,6 +91,13 @@ async function postForm(url, body = null) {
 }
 
 async function startRecording() {
+  if (isStartingRecording || isStoppingRecording) {
+    return;
+  }
+
+  isStartingRecording = true;
+  startBtn.disabled = true;
+
   try {
     progressBar.hidden = true;
     progressBar.value = 0;
@@ -109,10 +119,18 @@ async function startRecording() {
   } catch (err) {
     setStatus(`Could not start host recording: ${err.message}`, true);
     setPreviewStatus("Camera detection failed. Check Raspberry Pi camera connection.", true);
+    updateButtonsForReady();
+  } finally {
+    isStartingRecording = false;
   }
 }
 
 async function stopRecording(autoSubmit = false) {
+  if (isStoppingRecording) {
+    return;
+  }
+
+  isStoppingRecording = true;
   if (!stopBtn.disabled) {
     stopBtn.disabled = true;
   }
@@ -143,6 +161,8 @@ async function stopRecording(autoSubmit = false) {
     timerLabel.textContent = `${COUNTDOWN_SECONDS}s`;
     setStatus(`Could not stop recording: ${err.message}`, true);
     updateButtonsForReady();
+  } finally {
+    isStoppingRecording = false;
   }
 }
 
